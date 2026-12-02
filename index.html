@@ -1,0 +1,1360 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tournée d'affichage – Orne (61)</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#667085; --line:#e3e6ec; --acc:#1f6feb; --ok:#1a7f37; --warn:#b54708; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:16px 20px; background:#14213d; color:#fff; }
+  header h1 { margin:0; font-size:18px; font-weight:600; }
+  header p { margin:2px 0 0; font-size:13px; opacity:.8; }
+  main { max-width:1100px; margin:0 auto; padding:16px; display:grid; gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; }
+  label { display:block; font-size:13px; font-weight:600; margin-bottom:4px; }
+  input[type=text], input[type=number], select { width:100%; padding:9px 10px; border:1px solid #cfd4dc; border-radius:7px; font:inherit; background:#fff; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .chk { display:flex; gap:6px; align-items:center; font-size:14px; font-weight:400; margin:0; }
+  button, a.btn { cursor:pointer; padding:9px 14px; border-radius:7px; border:1px solid #cfd4dc; background:#fff; font:inherit; color:var(--ink); text-decoration:none; display:inline-block; }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#fff; font-weight:600; }
+  button:disabled { opacity:.5; cursor:default; }
+  a.btn.g { background:#e8f0fe; border-color:#c3d6fb; }
+  .muted { color:var(--muted); font-size:13px; }
+  .msg { padding:10px 12px; border-radius:7px; font-size:14px; margin-top:10px; }
+  .msg.err { background:#fef3f2; color:#b42318; border:1px solid #fecdca; }
+  .msg.warn { background:#fffaeb; color:var(--warn); border:1px solid #fedf89; }
+  .msg.ok { background:#ecfdf3; color:var(--ok); border:1px solid #abefc6; }
+  #map { height:380px; border-radius:8px; border:1px solid var(--line); }
+  ol.stops { margin:8px 0 0; padding-left:26px; }
+  ol.stops li { padding:4px 0; border-bottom:1px dashed var(--line); }
+  ol.stops li a { color:var(--acc); text-decoration:none; font-size:13px; margin-left:6px; }
+  .kpis { display:flex; gap:20px; flex-wrap:wrap; margin-bottom:10px; }
+  .kpi b { display:block; font-size:20px; }
+  .kpi span { font-size:12px; color:var(--muted); }
+  h2 { font-size:16px; margin:0 0 10px; }
+  details summary { cursor:pointer; font-weight:600; }
+  #zoneMap { height:480px; border-radius:8px; border:1px solid var(--line); }
+  table.zt { width:100%; border-collapse:collapse; margin-top:12px; font-size:14px; }
+  table.zt th, table.zt td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  table.zt th { font-size:12px; color:var(--muted); font-weight:600; }
+  .sw { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:6px; vertical-align:-1px; }
+  .tabs { display:flex; gap:6px; }
+  .tab { border-radius:8px 8px 0 0; padding:9px 16px; font-weight:600; }
+  .tab.active { background:var(--acc); border-color:var(--acc); color:#fff; }
+  .leaflet-tooltip.abtip { font-size:11px; padding:1px 5px; }
+  .leaflet-tooltip.abtip.leaflet-interactive { cursor:pointer; }
+  .leaflet-tooltip.abtip.leaflet-interactive:hover { background:#fff3d6; border-color:#d97706; }
+  .row select { width:auto; }
+  button.sm { padding:4px 9px; font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tournée d'affichage – Orne (61)</h1>
+  <p>Choisissez une ville de départ et une durée : l'outil propose une boucle passant par un maximum de communes.</p>
+</header>
+
+<main>
+  <nav class="tabs"><button type="button" class="tab active" data-tab="tour">Tournée / zones</button><button type="button" class="tab" data-tab="ab">Trajet A → B</button></nav>
+  <details class="card" id="adv">
+    <summary>Paramètres avancés</summary>
+    <div class="grid" style="margin-top:12px">
+      <div>
+        <label for="stopMin">Temps par arrêt (pose, min)</label>
+        <input type="number" id="stopMin" min="0" max="30" step="1" value="3">
+      </div>
+      <div>
+        <label for="speed">Vitesse manuelle (km/h) – utilisée si le calibrage échoue</label>
+        <input type="number" id="speed" min="20" max="90" step="5" value="50">
+      </div>
+      <div style="display:flex;align-items:flex-end">
+        <label class="chk"><input type="checkbox" id="skipDone" checked> Exclure les communes déjà faites</label>
+      </div>
+      <div>
+        <label for="margin">Marge de sécurité (zones, %)</label>
+        <input type="number" id="margin" min="0" max="40" step="5" value="10">
+      </div>
+    </div>
+    <div class="muted" id="calibInfo" style="margin-top:10px"></div>
+    <div class="row" style="margin-top:14px">
+      <button type="button" id="markDone">Marquer les communes de l'itinéraire affiché comme faites</button>
+      <button type="button" id="resetDone">Réinitialiser la progression</button>
+      <span class="muted" id="progress"></span>
+    </div>
+  </details>
+  <div id="tabTour" style="display:grid;gap:16px">
+  <section class="card">
+    <h2>1. Paramètres</h2>
+    <div class="grid">
+      <div>
+        <label for="start">Ville de départ</label>
+        <input type="text" id="start" list="communesList" placeholder="ex. Flers, Alençon, Mortagne-au-Perche…" autocomplete="off" disabled>
+        <datalist id="communesList"></datalist>
+        <div class="row" style="margin-top:6px"><button type="button" id="geoBtn" disabled>Ma position</button></div>
+      </div>
+      <div>
+        <label for="duration">Durée de la sortie</label>
+        <select id="duration">
+          <option value="60">1 h</option>
+          <option value="90">1 h 30</option>
+          <option value="120" selected>2 h</option>
+          <option value="180">3 h</option>
+          <option value="240">4 h</option>
+          <option value="360">6 h</option>
+          <option value="480">8 h</option>
+          <option value="600">10 h</option>
+          <option value="720">12 h</option>
+          <option value="900">15 h</option>
+          <option value="custom">Autre (minutes)…</option>
+        </select>
+        <input type="number" id="customMin" min="15" max="1440" step="5" placeholder="minutes" style="margin-top:6px;display:none">
+      </div>
+    </div>
+    <div class="row" style="margin-top:12px; gap:18px">
+      <label class="chk" style="display:none"><input type="checkbox" id="loop" checked> Boucle (retour au départ)</label>
+      <label class="chk" style="display:none"><input type="checkbox" id="inclStart" checked> Afficher aussi dans la ville de départ</label>
+      
+      <label class="chk" style="display:none"><input type="checkbox" id="inclDeleg" checked> Inclure les anciennes communes (déléguées, avec leur panneau)</label>
+      <label class="chk" style="display:none"><input type="checkbox" id="autoCalib" checked> Calibrer la vitesse sur les routes réelles (OSRM)</label>
+      <label class="chk" style="display:none"><input type="checkbox" id="refine" checked> Affiner avec les temps routiers réels (OSRM)</label>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button type="button" class="primary" id="go" disabled>Calculer l'itinéraire</button>
+      <span class="muted" id="status">Chargement des communes…</span>
+    </div>
+    <div id="notice"></div>
+  </section>
+
+  <section class="card" id="resultCard" style="display:none">
+    <h2>2. Itinéraire proposé</h2>
+    <div class="kpis" id="kpis"></div>
+    <div id="map"></div>
+    <div class="muted" style="margin-top:6px">Légende : ● commune actuelle &nbsp; ■ ancienne commune (déléguée)</div>
+    <div class="row" style="margin-top:12px" id="exports"></div>
+    <div id="exportNote" class="muted" style="margin-top:6px"></div>
+    <ol class="stops" id="stopsList"></ol>
+  </section>
+
+  <section class="card" id="zonesRow">
+    <div class="row">
+      <button type="button" id="zonesBtn" disabled>Découper l'Orne en zones</button>
+      <span class="muted" id="zStatus"></span>
+    </div>
+    <div class="muted" style="margin-top:6px">Découpe tout le département en zones, chacune parcourable en une sortie de la durée choisie (si une ville de départ est saisie, la zone 1 part de cette ville).</div>
+  </section>
+
+  <section class="card" id="zonesCard" style="display:none">
+    <h2>3. Découpage de l'Orne en zones</h2>
+    <div class="kpis" id="zkpis"></div>
+    <div id="zoneMap"></div>
+    <div class="muted" style="margin-top:6px">Légende : ● commune actuelle &nbsp; ■ ancienne commune (déléguée)</div>
+    <div class="row" style="margin-top:12px"><button type="button" id="zCsv">Exporter le plan (CSV)</button></div>
+    <div class="muted" style="margin-top:6px">Chaque zone se parcourt en une sortie, au départ de la ville « centre » indiquée (la plus centrale de la zone). Les contours sont indicatifs (enveloppe convexe) et peuvent se chevaucher légèrement ; l'appartenance d'une commune à une zone est donnée par la couleur de son point et par l'export CSV.</div>
+    <table class="zt" id="zTable"></table>
+  </section>
+
+  </div>
+
+  <div id="tabAB" style="display:none;gap:16px;grid-template-columns:1fr">
+  <section class="card">
+    <h2>Trajet de A vers B</h2>
+    <div class="grid">
+      <div>
+        <label for="abFrom">Ville de départ (A)</label>
+        <input type="text" id="abFrom" list="communesList" placeholder="ex. Alençon" autocomplete="off" disabled>
+      </div>
+      <div>
+        <label for="abTo">Ville d'arrivée (B)</label>
+        <input type="text" id="abTo" list="communesList" placeholder="ex. Flers" autocomplete="off" disabled>
+      </div>
+      <div>
+        <label for="abRadius">Mairies proposées à moins de</label>
+        <select id="abRadius"><option value="500">500 m du trajet</option><option value="1000">1 km du trajet</option><option value="2000" selected>2 km du trajet</option><option value="3000">3 km du trajet</option></select>
+      </div>
+    </div>
+    <div class="row" style="margin-top:12px; gap:18px">
+      <label class="chk" style="display:none"><input type="checkbox" id="abInclDeleg" checked> Inclure les anciennes communes (déléguées)</label>
+      
+      <label class="chk" style="display:none"><input type="checkbox" id="abAutoCalib" checked> Calibrer la vitesse sur les routes réelles (OSRM)</label>
+      <label class="chk" style="display:none"><input type="checkbox" id="abRefine" checked> Affiner avec les temps routiers réels (OSRM)</label>
+      <label class="chk" style="display:none"><input type="checkbox" id="abEnds" checked> Afficher aussi en A et en B</label>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button type="button" class="primary" id="abGo" disabled>Calculer le trajet</button>
+      <span class="muted" id="abStatus">Chargement des communes…</span>
+    </div>
+    <div class="muted" id="abCalibInfo" style="margin-top:6px"></div>
+    <div class="muted" style="margin-top:6px">Le trajet de base est le plus court entre les mairies de A et de B. Les mairies situées près de ce trajet s'affichent sur la carte avec, entre parenthèses, le temps de route qu'un détour par cette mairie ajouterait. Elles ne sont prises en compte que si vous les ajoutez : sur la carte, cliquez sur une mairie puis sur « Ajouter à l'itinéraire » dans la bulle (même chose pour la retirer) ; ou utilisez les boutons des listes sous la carte.</div>
+    <div id="abNotice"></div>
+  </section>
+
+  <section class="card" id="abResult" style="display:none">
+    <h2>Itinéraire</h2>
+    <div class="kpis" id="abKpis"></div>
+    <div id="abMap" style="height:420px;border-radius:8px;border:1px solid var(--line)"></div>
+    <div class="muted" style="margin-top:6px">Légende : orange = mairie proposée (cliquez dessus pour l'ajouter ou la retirer, « (+N min) » = détour) &nbsp; · bleu foncé numéroté = étape ajoutée &nbsp; · ● commune &nbsp; ■ ancienne commune &nbsp; · symbole creux = position approximative</div>
+    <div class="row" style="margin-top:12px" id="abExports"></div>
+    <div id="abExportNote" class="muted" style="margin-top:6px"></div>
+    <h3 style="margin:14px 0 4px;font-size:15px">Étapes de l'itinéraire</h3>
+    <ol class="stops" id="abStops"></ol>
+    <h3 style="margin:14px 0 4px;font-size:15px">Mairies proches du trajet direct <span class="muted" id="abNearInfo"></span></h3>
+    <ul class="stops" id="abNear" style="list-style:none;padding-left:0"></ul>
+  </section>
+  </div>
+
+  <section class="card muted">
+    <details>
+      <summary>Notes et limites</summary>
+      <ul>
+        <li>Communes et coordonnées : API publique geo.api.gouv.fr (chargée à l'ouverture de la page, connexion Internet nécessaire). Le point utilisé est la mairie (API Géo). Pour les anciennes communes, c'est la mairie déléguée trouvée dans OpenStreetMap (Overpass) ; à défaut, le centre de l'ancienne commune (position approximative, marquée ≈ ou symbole creux). Ce n'est pas forcément l'emplacement exact du panneau d'affichage.</li>
+        <li>Durées : estimation par distance à vol d'oiseau × coefficient de détour (1,35) ÷ vitesse moyenne. Avec « Affiner », les temps réels viennent du serveur public de démonstration OSRM (sans garantie de disponibilité) ; en cas d'échec, l'estimation est conservée.</li>
+        <li>Le calcul est heuristique (plus proche voisin, puis améliorations 2-opt et insertions) : le résultat est bon, pas forcément optimal.</li>
+        <li>Découpage en zones : les communes sont regroupées par proximité, puis chaque groupe est ordonné en boucle depuis sa commune la plus centrale ; des groupes voisins sont fusionnés tant que la boucle tient dans la durée (moins la marge). Le nombre de zones est une bonne approximation, pas un minimum prouvé. Si une ville de départ est saisie, la zone 1 est la meilleure boucle depuis cette ville.</li>
+        <li>Les temps des zones sont des estimations (pas d'appel OSRM) : gardez une marge, surtout pour les longues durées. Pour les très longues zones (plus de 100 étapes), l'affinage OSRM n'est pas possible.</li>
+        <li>Onglet « Trajet A → B » : le trajet de base (le plus court) et les temps de détour viennent d'OSRM (serveur public de démonstration). Le détour affiché pour une mairie est le temps de route supplémentaire (pose non comprise) par rapport à l'itinéraire courant, avec la meilleure position d'insertion. Jusqu'à 100 points sont chiffrés à la fois.</li>
+        <li>Google Maps limite chaque lien à 10 points environ : l'itinéraire est donc découpé en plusieurs liens consécutifs.</li>
+        <li>La progression « faites » est stockée dans ce navigateur uniquement (localStorage) ; elle peut disparaître si vous videz les données du site.</li>
+        <li>Cet outil ne vérifie pas où l'affichage est autorisé : voir la réglementation applicable et, le cas échéant, l'accord des mairies ou commerçants.</li>
+      </ul>
+    </details>
+  </section>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(function () {
+  'use strict';
+  var DETOUR = 1.35; // remplacé par le calibrage OSRM quand il réussit
+  var LS_KEY = 'orne-affichage-faites';
+  var $ = function (id) { return document.getElementById(id); };
+
+  var S = { communes: [], delegues: [], labelMap: new Map(), done: new Set(), route: null, map: null, layer: null, detour: DETOUR };
+
+  // ---------- utilitaires ----------
+  function norm(s) { return String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim(); }
+  function hav(a, b) {
+    var R = 6371, r = Math.PI / 180;
+    var dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
+    var x = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return 2 * R * Math.asin(Math.sqrt(x));
+  }
+  function fmtMin(m) { m = Math.round(m); var h = Math.floor(m / 60), r = m % 60; return h ? h + ' h ' + String(r).padStart(2, '0') : r + ' min'; }
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
+  function ll(n) { return n.lat.toFixed(6) + ',' + n.lon.toFixed(6); }
+  function notice(html, cls) { $('notice').innerHTML = html ? '<div class="msg ' + (cls || 'warn') + '">' + html + '</div>' : ''; }
+
+  function loadDone() { try { var v = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); return new Set(v); } catch (e) { return new Set(); } }
+  function saveDone() { try { localStorage.setItem(LS_KEY, JSON.stringify(Array.from(S.done))); } catch (e) { /* stockage indisponible */ } }
+
+  // ---------- chargement des données ----------
+  function toNode(c, deleg) {
+    var hasM = !!(c.mairie && c.mairie.coordinates), g = hasM ? c.mairie : c.centre;
+    if (!g || !g.coordinates) return null;
+    // point d'affichage = mairie ; à défaut (anciennes communes non localisées) centre de la commune, marqué « approx »
+    return { code: c.code, key: deleg ? 'd' + c.code : c.code, nom: c.nom, lon: g.coordinates[0], lat: g.coordinates[1], deleg: !!deleg, approx: !hasM, pop: c.population || 0 };
+  }
+  function fetchJson(url, ms) {
+    var ctl = new AbortController();
+    var t = setTimeout(function () { ctl.abort(); }, ms || 20000);
+    return fetch(url, { signal: ctl.signal }).then(function (r) {
+      clearTimeout(t);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    });
+  }
+
+  function init() {
+    S.done = loadDone();
+    fetchJson('https://geo.api.gouv.fr/communes?codeDepartement=61&fields=nom,code,mairie,centre,population&format=json')
+      .then(function (arr) {
+        S.communes = arr.map(function (c) { return toNode(c, false); }).filter(Boolean)
+          .sort(function (a, b) { return a.nom.localeCompare(b.nom, 'fr'); });
+        buildList();
+        ST($('status'), S.communes.length + ' communes chargées ; chargement des anciennes communes…'); ST($('abStatus'), '');
+        $('start').disabled = false; $('abFrom').disabled = false; $('abTo').disabled = false; $('abGo').disabled = false; $('go').disabled = false; $('zonesBtn').disabled = false; $('geoBtn').disabled = false;
+        updateProgress();
+        return loadDelegues().then(function () {
+          buildList(); updateProgress();
+          var base = S.communes.length + ' communes actuelles, ' + S.delegues.length + ' anciennes communes déléguées → ' + getPool(true).length + ' points d\'affichage (mairies).';
+          ST($('status'), base + ' Localisation des mairies déléguées…');
+          S.mairiesP = upgradeDelegMairies().then(function () { mairieStatus(base); }, function (e) { S.mairiesErr = e.message; mairieStatus(base); });
+          // calibrage de la vitesse préchargé : le premier calcul n'a plus à l'attendre
+          setTimeout(function () { ensureModel(null, { auto: true, speed: '50', info: $('calibInfo'), status: { textContent: '' }, note: function () {} }); }, 50);
+        }, function (e) {
+          ST($('status'), S.communes.length + ' communes chargées.');
+          notice('Anciennes communes déléguées non chargées (' + esc(e.message) + '). Elles seront retentées au calcul ; sinon seules les communes actuelles sont utilisées.', 'warn');
+        });
+      })
+      .catch(function (e) {
+        ST($('status'), '');
+        notice('Impossible de charger la liste des communes (' + esc(e.message) + '). Vérifiez votre connexion Internet puis rechargez la page. Aucune donnée de remplacement n\'est intégrée.', 'err');
+      });
+  }
+
+  var DELEG_URLS = [
+    'https://geo.api.gouv.fr/communes_associees_deleguees?codeDepartement=61&fields=nom,code,chefLieu,type,centre&format=json&geometry=centre',
+    'https://geo.api.gouv.fr/communes_associees_deleguees?fields=nom,code,chefLieu,type,centre&format=json&geometry=centre'
+  ];
+  S.replaced = new Set();
+  function loadDelegues() {
+    if (S.delegues.length) return Promise.resolve();
+    function attempt(k, lastErr) {
+      if (k >= DELEG_URLS.length) return Promise.reject(lastErr || new Error('aucune réponse exploitable'));
+      return fetchJson(DELEG_URLS[k], 30000).then(function (arr) {
+        if (!Array.isArray(arr)) throw new Error('réponse inattendue');
+        arr = arr.filter(function (c) { return String(c.code).indexOf('61') === 0; });
+        if (!arr.length) throw new Error('liste vide');
+        var out = [], rep = new Set();
+        arr.forEach(function (c) {
+          var n = toNode(c, true);
+          if (!n) return;
+          out.push(n);
+          // la déléguée qui porte le code de sa commune nouvelle = le chef-lieu : elle remplace le point « centre » de la commune nouvelle
+          if (c.chefLieu && c.chefLieu === c.code) rep.add(c.code);
+        });
+        var byCode = new Map(S.communes.map(function (n) { return [n.code, n]; }));
+        out.forEach(function (n) {
+          if (!rep.has(n.code)) return;
+          var cn = byCode.get(n.code);
+          if (cn && !cn.approx) { n.lat = cn.lat; n.lon = cn.lon; n.approx = false; }
+        });
+        S.delegues = out; S.replaced = rep;
+      }).catch(function (e) { return attempt(k + 1, e); });
+    }
+    return attempt(0, null);
+  }
+  // Points d'affichage : communes actuelles (sauf communes nouvelles dont le chef-lieu est listé parmi les déléguées) + déléguées
+  function getPool(withDeleg) {
+    if (!withDeleg || !S.delegues.length) return S.communes.slice();
+    return S.communes.filter(function (n) { return !S.replaced.has(n.code); }).concat(S.delegues);
+  }
+
+  function buildList() {
+    var all = S.communes.concat(S.delegues);
+    S.labelMap = new Map();
+    var dl = $('communesList'); dl.innerHTML = '';
+    all.forEach(function (n) {
+      var label = n.deleg ? n.nom + ' (commune déléguée)' : n.nom;
+      S.labelMap.set(norm(label), n);
+      if (!S.labelMap.has(norm(n.nom))) S.labelMap.set(norm(n.nom), n);
+      var o = document.createElement('option'); o.value = label; dl.appendChild(o);
+    });
+  }
+
+  function findStart(txt) {
+    var k = norm(txt);
+    if (!k) return null;
+    if (S.labelMap.has(k)) return S.labelMap.get(k);
+    var hit = null;
+    S.labelMap.forEach(function (n, key) { if (!hit && key.indexOf(k) === 0) hit = n; });
+    return hit;
+  }
+
+  // ---------- algorithme de tournée ----------
+  function makeT(speed, detour) {
+    return function (a, b) { return hav(a, b) * detour / speed * 60; };
+  }
+  function cost(start, route, T, stopMin, loop, inclStart) {
+    var t = (inclStart ? stopMin : 0) + route.length * stopMin;
+    var cur = start;
+    for (var i = 0; i < route.length; i++) { t += T(cur, route[i]); cur = route[i]; }
+    if (loop && route.length) t += T(cur, start);
+    return t;
+  }
+  // 2-opt : T est symétrique, donc inverser le segment i..j ne change que deux arêtes (évaluation en O(1))
+  function twoOpt(start, route, T, stopMin, loop, inclStart) {
+    var r = route.slice(), n = r.length;
+    if (n < 2) return r;
+    var improved = true, guard = 0;
+    while (improved && guard++ < 100) {
+      improved = false;
+      for (var i = 0; i < n - 1; i++) {
+        var prev = i === 0 ? start : r[i - 1];
+        for (var j = i + 1; j < n; j++) {
+          var next = j + 1 < n ? r[j + 1] : (loop ? start : null);
+          var delta = T(prev, r[j]) - T(prev, r[i]) + (next ? T(r[i], next) - T(r[j], next) : 0);
+          if (delta < -1e-9) {
+            for (var x = i, y = j; x < y; x++, y--) { var t = r[x]; r[x] = r[y]; r[y] = t; }
+            improved = true;
+          }
+        }
+      }
+    }
+    return r;
+  }
+  function plan(start, cands, B, stopMin, loop, inclStart, T) {
+    var route = [], pool = cands.slice(), cur = start;
+    var t = inclStart ? stopMin : 0;
+    // 1) plus proche voisin avec contrainte de retour
+    for (;;) {
+      var best = null, bd = Infinity, bi = -1;
+      for (var i = 0; i < pool.length; i++) {
+        var c = pool[i], d = T(cur, c);
+        if (d < bd && t + d + stopMin + (loop ? T(c, start) : 0) <= B) { bd = d; best = c; bi = i; }
+      }
+      if (!best) break;
+      route.push(best); t += bd + stopMin; cur = best; pool.splice(bi, 1);
+    }
+    // 2) amélioration 2-opt puis insertions, répétées
+    for (var round = 0; round < 4; round++) {
+      route = twoOpt(start, route, T, stopMin, loop, inclStart);
+      var base = cost(start, route, T, stopMin, loop, inclStart), added = false;
+      var bestDelta = Infinity, bestPos = -1, bestC = -1;
+      for (var p = 0; p < pool.length; p++) {
+        var cc = pool[p];
+        for (var pos = 0; pos <= route.length; pos++) {
+          var prev = pos === 0 ? start : route[pos - 1];
+          var next = pos < route.length ? route[pos] : (loop ? start : null);
+          var delta = T(prev, cc) + stopMin + (next ? T(cc, next) - T(prev, next) : 0);
+          if (delta < bestDelta) { bestDelta = delta; bestPos = pos; bestC = p; }
+        }
+      }
+      while (bestC >= 0 && base + bestDelta <= B) {
+        route.splice(bestPos, 0, pool[bestC]); pool.splice(bestC, 1); base += bestDelta; added = true;
+        bestDelta = Infinity; bestPos = -1; bestC = -1;
+        for (var p2 = 0; p2 < pool.length; p2++) {
+          var c2 = pool[p2];
+          for (var pos2 = 0; pos2 <= route.length; pos2++) {
+            var pv = pos2 === 0 ? start : route[pos2 - 1];
+            var nx = pos2 < route.length ? route[pos2] : (loop ? start : null);
+            var dl = T(pv, c2) + stopMin + (nx ? T(c2, nx) - T(pv, nx) : 0);
+            if (dl < bestDelta) { bestDelta = dl; bestPos = pos2; bestC = p2; }
+          }
+        }
+      }
+      if (!added) break;
+    }
+    return route;
+  }
+
+  // ---------- OSRM (temps routiers réels) ----------
+  function osrmTable(nodes) {
+    var coords = nodes.map(function (n) { return n.lon.toFixed(5) + ',' + n.lat.toFixed(5); }).join(';');
+    return fetchJson('https://router.project-osrm.org/table/v1/driving/' + coords + '?annotations=duration,distance', 25000)
+      .then(function (j) { if (j.code !== 'Ok') throw new Error(j.code || 'OSRM'); return j; });
+  }
+  function osrmGeometry(nodes) {
+    var coords = nodes.map(function (n) { return n.lon.toFixed(5) + ',' + n.lat.toFixed(5); }).join(';');
+    return fetchJson('https://router.project-osrm.org/route/v1/driving/' + coords + '?overview=full&geometries=geojson', 25000)
+      .then(function (j) { if (j.code !== 'Ok') throw new Error(j.code || 'OSRM'); return j.routes[0].geometry.coordinates.map(function (c) { return [c[1], c[0]]; }); });
+  }
+
+  // calcule le total réel (min) et la distance (km) pour une séquence de nœuds, à partir des matrices indexées
+  function realTotals(seq, M, D, stopMin, nStops) {
+    var t = nStops * stopMin * 60, d = 0;
+    for (var i = 0; i < seq.length - 1; i++) { t += M[seq[i]][seq[i + 1]]; d += D[seq[i]][seq[i + 1]]; }
+    return { min: t / 60, km: d / 1000 };
+  }
+
+  // ---------- calibrage de la vitesse sur routes réelles ----------
+  // Échantillon : ~22 communes réparties d'ouest en est, chacune avec ses 3 plus proches voisines (trajets typiques d'une tournée).
+  // On mesure via OSRM le temps et la distance routière réels (aller et retour), puis on en déduit la vitesse routière moyenne et le coefficient de détour.
+  function calibrate(pool, center) {
+    var cand = pool;
+    if (center) { var loc = pool.filter(function (n) { return hav(n, center) <= 30; }); if (loc.length >= 12) cand = loc; }
+    var sorted = cand.slice().sort(function (a, b) { return a.lon - b.lon; });
+    var nSeeds = Math.min(22, Math.floor(sorted.length / 4));
+    if (nSeeds < 3) return Promise.reject(new Error('échantillon trop petit'));
+    var step = sorted.length / nSeeds, seeds = [];
+    for (var i = 0; i < nSeeds; i++) seeds.push(sorted[Math.floor(i * step + step / 2)]);
+    var nodes = [], idx = new Map(), pairs = [];
+    function id(n) { if (!idx.has(n)) { idx.set(n, nodes.length); nodes.push(n); } return idx.get(n); }
+    seeds.forEach(function (s) {
+      if (nodes.length + 4 > 100) return;
+      var nb = cand.filter(function (n) { return n !== s; }).sort(function (a, b) { return hav(a, s) - hav(b, s); }).slice(0, 3);
+      var si = id(s);
+      nb.forEach(function (n) { pairs.push([si, id(n)]); });
+    });
+    return osrmTable(nodes).then(function (j) {
+      var dur = 0, dist = 0, h = 0, cnt = 0;
+      pairs.forEach(function (p) {
+        [[p[0], p[1]], [p[1], p[0]]].forEach(function (q) {
+          var d = j.durations[q[0]][q[1]], m = j.distances[q[0]][q[1]], hv = hav(nodes[q[0]], nodes[q[1]]);
+          if (d == null || m == null || hv < 0.3) return;
+          dur += d / 60; dist += m / 1000; h += hv; cnt++;
+        });
+      });
+      if (cnt < 10 || h <= 0 || dur <= 0) throw new Error('échantillon insuffisant');
+      var speed = Math.min(90, Math.max(20, 60 * dist / dur)), detour = Math.min(2, Math.max(1, dist / h));
+      return { speed: speed, detour: detour, n: cnt, local: cand !== pool };
+    });
+  }
+  function tourOpts() { return { auto: $('autoCalib').checked, speed: $('speed').value, info: $('calibInfo'), status: { textContent: '' }, note: notice }; }
+  function ensureModel(center, o) {
+    o = o || tourOpts();
+    var manual = Math.max(10, parseFloat(o.speed) || 50);
+    if (!o.auto) {
+      DETOUR = 1.35; o.info.textContent = 'Vitesse manuelle : ' + manual + ' km/h × détour 1,35 (non calibré).';
+      return Promise.resolve({ speed: manual, detour: 1.35, auto: false });
+    }
+    var key = center ? center.key : 'global';
+    S.calib = S.calib || {};
+    function show(m) {
+      DETOUR = m.detour;
+      o.info.textContent = 'Calibrage OSRM (' + m.n + ' trajets, ' + (m.local ? 'secteur autour de ' + center.nom : 'tout le département') + ') : vitesse routière moyenne ≈ ' + m.speed.toFixed(0) + ' km/h, détour ×' + m.detour.toFixed(2).replace('.', ',') + '.';
+      return m;
+    }
+    if (S.calib[key]) return Promise.resolve(show(S.calib[key]));
+    ST(o.status, 'Calibrage de la vitesse sur les routes réelles…');
+    return calibrate(getPool(true), center).then(function (m) { m.auto = true; S.calib[key] = m; return show(m); }, function (e) {
+      DETOUR = 1.35;
+      o.note('Calibrage OSRM impossible (' + esc(e.message) + ') : vitesse manuelle de ' + manual + ' km/h utilisée, non calibrée.', 'warn');
+      o.info.textContent = 'Vitesse manuelle : ' + manual + ' km/h × détour 1,35 (non calibré).';
+      return { speed: manual, detour: 1.35, auto: false };
+    });
+  }
+
+  function refineRoute(start, route, B, stopMin, loop, inclStart) {
+    var nodes = [start].concat(route);
+    return osrmTable(nodes).then(function (j) {
+      var M = j.durations, D = j.distances;
+      var keep = nodes.map(function (_, i) { return i; }); // indices dans nodes, 0 = départ
+      function seqOf(k) { var s = k.slice(); if (loop) s.push(0); return s; }
+      function nStops(k) { return (k.length - 1) + (inclStart ? 1 : 0); }
+      var tot = realTotals(seqOf(keep), M, D, stopMin, nStops(keep));
+      while (tot.min > B && keep.length > 1) {
+        var bi = -1, bt = Infinity;
+        for (var x = 1; x < keep.length; x++) {
+          var k2 = keep.slice(0, x).concat(keep.slice(x + 1));
+          var t2 = realTotals(seqOf(k2), M, D, stopMin, nStops(k2)).min;
+          if (t2 < bt) { bt = t2; bi = x; }
+        }
+        keep.splice(bi, 1);
+        tot = realTotals(seqOf(keep), M, D, stopMin, nStops(keep));
+      }
+      return { route: keep.slice(1).map(function (i) { return nodes[i]; }), totals: tot };
+    });
+  }
+
+  // ---------- exports ----------
+  function pointsOf(start, route, loop) {
+    var p = [start].concat(route);
+    if (loop && route.length) p.push(start);
+    return p;
+  }
+  // here = true : le départ du 1er lien est omis, donc Google Maps utilise la position de l'appareil ;
+  // tous les points (y compris le premier) deviennent alors des étapes
+  function gmapsLinks(pts, here) {
+    var links = [], MAXW = 9, i = 0;
+    if (pts.length < 2 && !(here && pts.length)) return links;
+    if (here) {
+      var j0 = Math.min(MAXW, pts.length - 1), dest = pts[j0];
+      var u0 = 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + ll(dest);
+      if (j0 > 0) u0 += '&waypoints=' + pts.slice(0, j0).map(ll).join('%7C');
+      links.push({ url: u0, from: -1, to: j0 });
+      i = j0;
+    }
+    while (i < pts.length - 1) {
+      var j = Math.min(i + MAXW + 1, pts.length - 1);
+      var u = 'https://www.google.com/maps/dir/?api=1&travelmode=driving&origin=' + ll(pts[i]) + '&destination=' + ll(pts[j]);
+      if (j - i > 1) u += '&waypoints=' + pts.slice(i + 1, j).map(ll).join('%7C');
+      links.push({ url: u, from: i, to: j });
+      i = j;
+    }
+    return links;
+  }
+  function download(name, mime, content) {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([content], { type: mime }));
+    a.download = name; document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
+  function gpx(pts) {
+    var s = '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Tournee Orne" xmlns="http://www.topografix.com/GPX/1/1">\n<rte><name>Tournée Orne</name>\n';
+    pts.forEach(function (n, i) { s += '<rtept lat="' + n.lat.toFixed(6) + '" lon="' + n.lon.toFixed(6) + '"><name>' + (i + 1) + ' - ' + esc(n.nom) + '</name></rtept>\n'; });
+    return s + '</rte>\n</gpx>\n';
+  }
+  function csv(pts) {
+    return 'ordre;commune;latitude;longitude;lien_google_maps\n' + pts.map(function (n, i) {
+      return [i + 1, '"' + n.nom.replace(/"/g, '""') + '"', n.lat.toFixed(6), n.lon.toFixed(6), 'https://www.google.com/maps/search/?api=1&query=' + ll(n)].join(';');
+    }).join('\n');
+  }
+
+  // ---------- fonds de carte ----------
+  // Constats : tile.openstreetmap.org renvoie 403 aux pages ouvertes depuis un fichier local (pas de Referer) ;
+  // CARTO exige désormais une clé. Fond par défaut : OSM France (choix de l'utilisateur) ; autres fonds via le sélecteur.
+  function addBase(map) {
+    var esri = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Tiles © Esri' });
+    var osmfr = L.tileLayer('https://{s}.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png', { subdomains: 'abc', maxZoom: 19, attribution: '© OpenStreetMap France, © OpenStreetMap contributors' });
+    var topo = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { subdomains: 'abc', maxZoom: 17, attribution: '© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)' });
+    var sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Tiles © Esri' });
+    var osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' });
+    osmfr.addTo(map);
+    L.control.layers({ 'OSM France': osmfr, 'Esri rues': esri, 'OpenTopoMap': topo, 'Esri satellite': sat, 'OSM standard': osm }, null, { collapsed: true }).addTo(map);
+  }
+
+  // ---------- affichage ----------
+  function renderMap(pts, geom) {
+    if (typeof L === 'undefined') { $('map').innerHTML = '<div class="muted" style="padding:12px">Carte indisponible (bibliothèque Leaflet non chargée). Les exports restent utilisables.</div>'; return; }
+    try {
+      if (!S.map) {
+        S.map = L.map('map');
+        addBase(S.map);
+      }
+      if (S.layer) S.layer.remove();
+      S.layer = L.layerGroup().addTo(S.map);
+      var line = (geom && geom.length) ? geom : pts.map(function (n) { return [n.lat, n.lon]; });
+      L.polyline(line, { color: '#1f6feb', weight: 4, opacity: .8, dashArray: geom ? null : '6 6' }).addTo(S.layer);
+      pts.forEach(function (n, i) {
+        if (i === pts.length - 1 && pts.length > 1 && n === pts[0]) return;
+        L.marker([n.lat, n.lon], { icon: L.divIcon({ className: '', html: '<div style="background:#14213d;color:#fff;border-radius:' + (n.deleg ? '3px' : '50%') + ';width:22px;height:22px;line-height:22px;text-align:center;font-size:11px;font-weight:700;border:2px solid #fff">' + (i + 1) + '</div>', iconSize: [22, 22], iconAnchor: [11, 11] }) })
+          .bindTooltip(n.nom).addTo(S.layer);
+      });
+      S.map.fitBounds(L.latLngBounds(line), { padding: [20, 20] });
+      setTimeout(function () { S.map.invalidateSize(); }, 100);
+    } catch (e) { /* carte non critique */ }
+  }
+
+  // ---------- export : liste déroulante + bouton « Ouvrir dans » ----------
+  function exportControl(box, note, pts, fname, wazePt) {
+    var id = box.id;
+    box.innerHTML = '<button type="button" class="primary" id="' + id + 'Btn">Ouvrir dans</button>' +
+      '<select id="' + id + 'Sel" aria-label="Application de destination">' +
+      '<option value="gmaps">Google Maps (départ = 1re commune)</option><option value="gmapshere">Google Maps – départ depuis ma position</option><option value="waze">Waze (1re étape)</option>' +
+      '<option value="gpx">GPX (OsmAnd, Organic Maps, Garmin…)</option><option value="csv">Fichier CSV</option><option value="copy">Copier la liste</option></select>' +
+      '<div id="' + id + 'Parts" style="width:100%"></div>';
+    // sur téléphone / tablette, « depuis ma position » est présélectionné
+    try { if (window.matchMedia && window.matchMedia('(pointer:coarse)').matches) $(id + 'Sel').value = 'gmapshere'; else $(id + 'Sel').value = 'gmaps'; } catch (e) { $(id + 'Sel').value = 'gmaps'; }
+    note.textContent = 'Les points d\'arrêt sont les mairies. « Depuis ma position » laisse Google Maps partir de l\'endroit où vous êtes (il demande l\'accès à votre position dans Google Maps, pas dans cette page).';
+    $(id + 'Btn').onclick = function () {
+      var v = $(id + 'Sel').value, parts = $(id + 'Parts');
+      parts.innerHTML = '';
+      if (v === 'gmaps' || v === 'gmapshere') {
+        var links = gmapsLinks(pts, v === 'gmapshere');
+        if (links.length === 1) window.open(links[0].url, '_blank', 'noopener');
+        else if (links.length > 1) {
+          parts.innerHTML = '<div class="muted" style="margin:6px 0">Google Maps accepte environ 10 points par lien : ouvrez les parties dans l\'ordre (chacune démarre où la précédente finit).</div>' +
+            links.map(function (l, i) { return '<a class="btn g" target="_blank" rel="noopener" href="' + l.url + '">Partie ' + (i + 1) + '/' + links.length + '</a>'; }).join(' ');
+        }
+      } else if (v === 'waze') {
+        window.open('https://waze.com/ul?ll=' + wazePt.lat.toFixed(6) + ',' + wazePt.lon.toFixed(6) + '&navigate=yes', '_blank', 'noopener');
+      } else if (v === 'gpx') {
+        download(fname + '.gpx', 'application/gpx+xml', gpx(pts));
+      } else if (v === 'csv') {
+        download(fname + '.csv', 'text/csv;charset=utf-8', '﻿' + csv(pts));
+      } else if (v === 'copy') {
+        var txt = pts.map(function (n, i) { return (i + 1) + '. ' + n.nom + ' (' + ll(n) + ')'; }).join('\n');
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(function () { parts.innerHTML = '<span class="muted">Liste copiée ✔</span>'; }, function () { window.prompt('Copiez la liste :', txt); });
+        else window.prompt('Copiez la liste :', txt);
+      }
+    };
+  }
+
+  function render(start, route, loop, inclStart, info, geom) {
+    var pts = pointsOf(start, route, loop);
+    S.route = { start: start, route: route, pts: pts, loop: loop, inclStart: inclStart };
+    $('resultCard').style.display = '';
+    var nCom = route.length + (inclStart ? 1 : 0);
+    $('kpis').innerHTML =
+      '<div class="kpi"><b>' + nCom + '</b><span>communes à afficher</span></div>' +
+      '<div class="kpi"><b>' + fmtMin(info.min) + '</b><span>durée totale ' + (info.real ? '(temps routiers réels + arrêts)' : '(estimation + arrêts)') + '</span></div>' +
+      '<div class="kpi"><b>' + Math.round(info.km) + ' km</b><span>distance ' + (info.real ? 'routière' : 'estimée') + '</span></div>';
+
+    exportControl($('exports'), $('exportNote'), pts, 'tournee-orne', pts.length > 1 ? pts[1] : pts[0]);
+
+    var html = '';
+    pts.forEach(function (n, i) {
+      var isBack = loop && i === pts.length - 1 && pts.length > 1;
+      var lbl = isBack ? 'Retour : ' + esc(n.nom) : esc(n.nom) + (n.deleg ? ' <span class="muted">(déléguée)</span>' : '') + (i === 0 ? ' <span class="muted">(départ' + (inclStart ? ' + affichage' : '') + ')</span>' : '');
+      html += '<li>' + lbl + '<a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=' + ll(n) + '">ouvrir</a></li>';
+    });
+    $('stopsList').innerHTML = html;
+    renderMap(pts, geom);
+    updateProgress();
+    $('resultCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function updateProgress() {
+    var total = getPool($('inclDeleg') && $('inclDeleg').checked).length;
+    var n = 0; S.done.forEach(function () { n++; });
+    $('progress').textContent = total ? 'Progression : ' + n + ' / ' + total + ' communes marquées comme faites' : '';
+  }
+
+  // ---------- orchestration ----------
+  function getBudget() {
+    var v = $('duration').value;
+    return v === 'custom' ? parseInt($('customMin').value, 10) : parseInt(v, 10);
+  }
+
+  function run() {
+    notice('');
+    var start = findStart($('start').value);
+    if (!start) { notice('Ville de départ introuvable : choisissez une commune dans la liste proposée.', 'err'); return; }
+    var B = getBudget();
+    if (!(B >= 15)) { notice('Indiquez une durée d\'au moins 15 minutes.', 'err'); return; }
+    var stopMin = Math.max(0, parseFloat($('stopMin').value) || 0);
+    var speed = Math.max(10, parseFloat($('speed').value) || 50);
+    var loop = $('loop').checked, inclStart = $('inclStart').checked, skipDone = $('skipDone').checked, refine = $('refine').checked;
+    var wantDeleg = $('inclDeleg').checked;
+    $('go').disabled = true;
+
+    var prep = wantDeleg ? loadDelegues().then(function () { buildList(); }).catch(function (e) {
+      notice('Communes déléguées indisponibles (' + esc(e.message) + ') : calcul avec les communes actuelles uniquement.', 'warn');
+    }) : Promise.resolve();
+
+    prep.then(function () { return waitMairies(4000); }).then(function () { return ensureModel(null); }).then(function (model) {
+      speed = model.speed;
+      var startNode = start;
+      var pool = getPool(wantDeleg).filter(function (n) {
+        if (n.key === startNode.key) return false;
+        if (skipDone && S.done.has(n.key)) return false;
+        return true;
+      });
+      var useInclStart = inclStart && !(skipDone && S.done.has(startNode.key));
+      var detour = DETOUR;
+      var T = makeT(speed, detour);
+      var route = plan(startNode, pool, B, stopMin, loop, useInclStart, T);
+      var estMin = cost(startNode, route, T, stopMin, loop, useInclStart);
+      var estKm = 0, cur = startNode;
+      route.forEach(function (n) { estKm += hav(cur, n) * detour; cur = n; });
+      if (loop && route.length) estKm += hav(cur, startNode) * detour;
+      var info = { min: estMin, km: estKm, real: false };
+
+      if (!refine || !route.length) { render(startNode, route, loop, useInclStart, info, null); return; }
+
+      return refineRoute(startNode, route, B, stopMin, loop, useInclStart).then(function (r) {
+        // calibration : si l'estimation était trop optimiste/pessimiste, on relance une fois avec un coefficient corrigé
+        var ratio = (r.totals.min - (route.length + (useInclStart ? 1 : 0)) * stopMin) / Math.max(1, estMin - (route.length + (useInclStart ? 1 : 0)) * stopMin);
+        if (isFinite(ratio) && (ratio > 1.1 || ratio < 0.9)) {
+          var T2 = makeT(speed, detour * ratio);
+          var route2 = plan(startNode, pool, B, stopMin, loop, useInclStart, T2);
+          return refineRoute(startNode, route2, B, stopMin, loop, useInclStart).then(function (r2) {
+            return (r2.route.length >= r.route.length) ? r2 : r;
+          }, function () { return r; });
+        }
+        return r;
+      }).then(function (r) {
+        var nodes = pointsOf(startNode, r.route, loop);
+        render(startNode, r.route, loop, useInclStart, { min: r.totals.min, km: r.totals.km, real: true }, null);
+        // le tracé routier arrive ensuite et remplace les lignes droites sur la carte
+        osrmGeometry(nodes).then(function (geom) {
+          if (S.route && S.route.route === r.route) renderMap(S.route.pts, geom);
+        }).catch(function () { /* on garde les lignes droites */ });
+      }).catch(function (e) {
+        notice('Temps routiers réels indisponibles (' + esc(e.message) + ') : itinéraire basé sur l\'estimation (distance à vol d\'oiseau × 1,35).', 'warn');
+        render(startNode, route, loop, useInclStart, info, null);
+      });
+    }).catch(function (e) {
+      notice('Erreur : ' + esc(e.message), 'err');
+    }).then(function () {
+      $('go').disabled = false;
+    });
+  }
+
+
+  // ---------- découpage en zones ----------
+  function medoid(members) {
+    var best = null, bs = Infinity;
+    members.forEach(function (a) {
+      var s = 0; members.forEach(function (b) { s += hav(a, b); });
+      if (s < bs) { bs = s; best = a; }
+    });
+    return best;
+  }
+  function zoneTour(members, T, stopMin) {
+    var c = medoid(members);
+    var pool = members.filter(function (n) { return n !== c; }), route = [], cur = c;
+    while (pool.length) {
+      var bi = 0, bd = Infinity;
+      for (var i = 0; i < pool.length; i++) { var d = T(cur, pool[i]); if (d < bd) { bd = d; bi = i; } }
+      route.push(pool[bi]); cur = pool[bi]; pool.splice(bi, 1);
+    }
+    route = twoOpt(c, route, T, stopMin, true, true);
+    return { center: c, route: route, members: members, min: cost(c, route, T, stopMin, true, true), locked: false };
+  }
+  function partition(pool, Beff, T, stopMin) {
+    var rem = pool.slice(), zones = [];
+    while (rem.length) {
+      var cx = 0, cy = 0;
+      rem.forEach(function (n) { cx += n.lat; cy += n.lon; });
+      var cen = { lat: cx / rem.length, lon: cy / rem.length };
+      var seed = rem[0], sd = -1;
+      rem.forEach(function (n) { var d = hav(n, cen); if (d > sd) { sd = d; seed = n; } });
+      var L = rem.slice().sort(function (a, b) { return hav(a, seed) - hav(b, seed); });
+      var best = zoneTour([seed], T, stopMin), lo = 1, hi = 2, k = 2;
+      if (L.length > 1) {
+        for (;;) {
+          var kk = Math.min(k, L.length), z = zoneTour(L.slice(0, kk), T, stopMin);
+          if (z.min <= Beff) { lo = kk; best = z; if (kk === L.length) { hi = kk + 1; break; } k *= 2; }
+          else { hi = kk; break; }
+        }
+      }
+      while (hi - lo > 1) {
+        var mid = (lo + hi) >> 1, zm = zoneTour(L.slice(0, mid), T, stopMin);
+        if (zm.min <= Beff) { lo = mid; best = zm; } else { hi = mid; }
+      }
+      zones.push(best);
+      var taken = new Set(best.members);
+      rem = rem.filter(function (n) { return !taken.has(n); });
+    }
+    return zones;
+  }
+  function mergeZones(zones, Beff, T, stopMin) {
+    var changed = true, pass = 0;
+    while (changed && pass++ < 6) {
+      changed = false;
+      zones.sort(function (a, b) { return a.members.length - b.members.length; });
+      for (var i = 0; i < zones.length; i++) {
+        var a = zones[i];
+        if (a.locked) continue;
+        var near = [];
+        for (var j = 0; j < zones.length; j++) { if (j !== i && !zones[j].locked) near.push({ j: j, d: hav(a.center, zones[j].center) }); }
+        near.sort(function (x, y) { return x.d - y.d; });
+        for (var q = 0; q < Math.min(4, near.length); q++) {
+          var u = zoneTour(a.members.concat(zones[near[q].j].members), T, stopMin);
+          if (u.min <= Beff) {
+            zones[near[q].j] = u; zones.splice(i, 1); changed = true; i--; break;
+          }
+        }
+      }
+    }
+    return zones;
+  }
+  function hull(nodes) {
+    var p = nodes.map(function (n) { return [n.lon, n.lat]; }).sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+    if (p.length < 3) return p.map(function (q) { return [q[1], q[0]]; });
+    function cr(o, a, b) { return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]); }
+    var lo = [], up = [], i;
+    for (i = 0; i < p.length; i++) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], p[i]) <= 0) lo.pop(); lo.push(p[i]); }
+    for (i = p.length - 1; i >= 0; i--) { while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p[i]) <= 0) up.pop(); up.push(p[i]); }
+    up.pop(); lo.pop();
+    return lo.concat(up).map(function (q) { return [q[1], q[0]]; });
+  }
+  function zColor(i) { return 'hsl(' + Math.round((i * 137.5) % 360) + ',65%,42%)'; }
+  function zoneKm(z) {
+    var km = 0, cur = z.center;
+    z.route.forEach(function (n) { km += hav(cur, n) * DETOUR; cur = n; });
+    if (z.route.length) km += hav(cur, z.center) * DETOUR;
+    return km;
+  }
+
+  function renderZones(zones, B, Beff, speed) {
+    S.zones = zones;
+    $('zonesCard').style.display = '';
+    var nCom = 0, tot = 0;
+    zones.forEach(function (z) { nCom += z.members.length; tot += z.min; });
+    $('zkpis').innerHTML =
+      '<div class="kpi"><b>' + zones.length + '</b><span>zones (sorties de ' + fmtMin(B) + ' max)</span></div>' +
+      '<div class="kpi"><b>' + nCom + '</b><span>communes couvertes</span></div>' +
+      '<div class="kpi"><b>' + fmtMin(tot) + '</b><span>durée cumulée estimée</span></div>' +
+      '<div class="kpi"><b>' + fmtMin(Beff) + '</b><span>plafond par zone (marge incluse)</span></div>';
+
+    var rows = '<tr><th>Zone</th><th>Ville de départ (centre)</th><th>Communes</th><th>Durée est.</th><th>Distance est.</th><th></th><th>Temps réel (OSRM)</th></tr>';
+    zones.forEach(function (z, i) {
+      rows += '<tr><td><span class="sw" style="background:' + zColor(i) + '"></span>' + (i + 1) + (z.locked ? ' <span class="muted">(votre départ)</span>' : '') + '</td><td>' + esc(z.center.nom) + '</td><td>' + z.members.length + '</td><td>' + fmtMin(z.min) + '</td><td>' + Math.round(zoneKm(z)) + ' km</td><td><button type="button" class="sm" data-z="' + i + '">Voir l\'itinéraire</button></td><td id="zv' + i + '"><button type="button" class="sm" data-v="' + i + '">Vérifier</button></td></tr>';
+    });
+    $('zTable').innerHTML = rows;
+    Array.prototype.forEach.call($('zTable').querySelectorAll('button[data-v]'), function (b) {
+      b.onclick = function () {
+        var i = parseInt(b.getAttribute('data-v'), 10), z = S.zones[i], cell = $('zv' + i);
+        var nodes = [z.center].concat(z.route);
+        if (nodes.length > 100) { cell.textContent = 'n/d (> 100 étapes)'; return; }
+        cell.textContent = '…';
+        osrmTable(nodes).then(function (j) {
+          var t = nodes.length * S.zp.stopMin * 60;
+          for (var k = 0; k < nodes.length; k++) { var nx = (k + 1) % nodes.length; t += j.durations[k][nx]; }
+          var min = t / 60, over = min > S.zp.B;
+          cell.innerHTML = '<span style="color:' + (over ? '#b42318' : '#1a7f37') + '">' + fmtMin(min) + (over ? ' ⚠ dépasse ' + fmtMin(S.zp.B) : ' ✔') + '</span>';
+        }).catch(function (e) { cell.textContent = 'indisponible (' + e.message + ')'; });
+      };
+    });
+    Array.prototype.forEach.call($('zTable').querySelectorAll('button[data-z]'), function (b) {
+      b.onclick = function () {
+        var z = S.zones[parseInt(b.getAttribute('data-z'), 10)];
+        notice('Itinéraire de la zone ' + (parseInt(b.getAttribute('data-z'), 10) + 1) + ' : durées estimées (sans OSRM). Les liens Google Maps sont découpés en plusieurs parties.', 'ok');
+        render(z.center, z.route, true, true, { min: z.min, km: zoneKm(z), real: false }, null);
+      };
+    });
+    $('zCsv').onclick = function () {
+      var out = 'zone;ordre;commune;code;latitude;longitude;ville_de_depart_de_zone\n';
+      zones.forEach(function (z, i) {
+        var seq = [z.center].concat(z.route);
+        seq.forEach(function (n, k) {
+          out += [i + 1, k + 1, '"' + n.nom.replace(/"/g, '""') + '"', n.code, n.lat.toFixed(6), n.lon.toFixed(6), k === 0 ? 'oui' : 'non'].join(';') + '\n';
+        });
+      });
+      download('zones-orne.csv', 'text/csv;charset=utf-8', '﻿' + out);
+    };
+    drawZoneMap(zones);
+    $('zonesCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function drawZoneMap(zones) {
+    if (typeof L === 'undefined') { $('zoneMap').innerHTML = '<div class="muted" style="padding:12px">Carte indisponible (Leaflet non chargé). Le tableau et le CSV restent utilisables.</div>'; return; }
+    try {
+      if (!S.zmap) {
+        S.zmap = L.map('zoneMap');
+        addBase(S.zmap);
+      }
+      if (S.zlayer) S.zlayer.remove();
+      S.zlayer = L.layerGroup().addTo(S.zmap);
+      var all = [];
+      zones.forEach(function (z, i) {
+        var col = zColor(i);
+        if (z.members.length >= 3) L.polygon(hull(z.members), { color: col, weight: 2, fillColor: col, fillOpacity: 0.12 }).addTo(S.zlayer);
+        z.members.forEach(function (n) {
+          all.push([n.lat, n.lon]);
+          var tip = esc(n.nom) + (n.deleg ? ' (commune déléguée)' : '') + ' – zone ' + (i + 1);
+          if (n.deleg) L.marker([n.lat, n.lon], { icon: L.divIcon({ className: '', html: '<div style="background:' + col + ';width:8px;height:8px;border:1px solid #fff;"></div>', iconSize: [8, 8], iconAnchor: [4, 4] }) }).bindTooltip(tip).addTo(S.zlayer);
+          else L.circleMarker([n.lat, n.lon], { radius: 4, color: col, fillColor: col, fillOpacity: 0.9, weight: 1 }).bindTooltip(tip).addTo(S.zlayer);
+        });
+        L.marker([z.center.lat, z.center.lon], { icon: L.divIcon({ className: '', html: '<div style="background:' + col + ';color:#fff;border-radius:' + (z.center.deleg ? '4px' : '50%') + ';width:26px;height:26px;line-height:26px;text-align:center;font-size:12px;font-weight:700;border:2px solid #fff;box-shadow:0 0 3px #000">' + (i + 1) + '</div>', iconSize: [26, 26], iconAnchor: [13, 13] }) })
+          .bindTooltip('Zone ' + (i + 1) + ' – départ : ' + esc(z.center.nom)).addTo(S.zlayer);
+      });
+      if (all.length) S.zmap.fitBounds(L.latLngBounds(all), { padding: [20, 20] });
+      setTimeout(function () { S.zmap.invalidateSize(); }, 100);
+    } catch (e) { /* carte non critique */ }
+  }
+
+  function computeZones(start, pool, B, Beff, stopMin, speed) {
+    var T = makeT(speed, DETOUR), zones = [], rest = pool.slice();
+    if (start) {
+      rest = rest.filter(function (n) { return n.key !== start.key; });
+      var route = plan(start, rest, Beff, stopMin, true, true, T);
+      var taken = new Set(route);
+      rest = rest.filter(function (n) { return !taken.has(n); });
+      zones.push({ center: start, route: route, members: [start].concat(route), min: cost(start, route, T, stopMin, true, true), locked: true });
+    }
+    var others = mergeZones(partition(rest, Beff, T, stopMin), Beff, T, stopMin);
+    others.sort(function (a, b) { return (b.center.lat - a.center.lat) || (a.center.lon - b.center.lon); });
+    return zones.concat(others);
+  }
+
+  function runZones() {
+    notice('');
+    var B = getBudget();
+    if (!(B >= 15)) { notice('Indiquez une durée d\'au moins 15 minutes.', 'err'); return; }
+    var stopMin = Math.max(0, parseFloat($('stopMin').value) || 0);
+    var speed = Math.max(10, parseFloat($('speed').value) || 50);
+    var margin = Math.min(40, Math.max(0, parseFloat($('margin').value) || 0));
+    var Beff = B * (1 - margin / 100);
+    var txt = $('start').value.trim(), start = null;
+    if (txt) { start = findStart(txt); if (!start) { notice('Ville de départ introuvable : choisissez une commune dans la liste, ou videz le champ pour un découpage sans zone imposée.', 'err'); return; } }
+    var skipDone = $('skipDone').checked, wantDeleg = $('inclDeleg').checked;
+    $('go').disabled = true; $('zonesBtn').disabled = true;
+    ST($('zStatus'), 'Chargement des communes…');
+    var prep = wantDeleg ? loadDelegues().then(function () { buildList(); }).catch(function (e) {
+      notice('Communes déléguées indisponibles (' + esc(e.message) + ') : découpage avec les communes actuelles uniquement.', 'warn');
+    }) : Promise.resolve();
+    prep.then(function () { return waitMairies(4000); }).then(function () { return ensureModel(null, { auto: $('autoCalib').checked, speed: $('speed').value, info: $('calibInfo'), status: $('zStatus'), note: notice }); }).then(function (model) {
+      speed = model.speed;
+      ST($('zStatus'), 'Découpage en zones en cours (calcul local, quelques secondes)…');
+      return new Promise(function (r) { setTimeout(r, 60); });
+    }).then(function () {
+      var pool = getPool(wantDeleg).filter(function (n) { return !(skipDone && S.done.has(n.key)); });
+      if (!pool.length && !start) { notice('Toutes les communes sont marquées comme faites.', 'warn'); return; }
+      S.zp = { B: B, stopMin: stopMin };
+      var zones = computeZones(start, pool, B, Beff, stopMin, speed);
+      renderZones(zones, B, Beff, speed);
+    }).catch(function (e) {
+      notice('Erreur : ' + esc(e.message), 'err');
+    }).then(function () {
+      $('go').disabled = false; $('zonesBtn').disabled = false; ST($('zStatus'), '');
+    });
+  }
+
+
+  // ---------- mairies des anciennes communes (OpenStreetMap) ----------
+  function ST(el, text) { if (el) el.textContent = text || ''; }
+  // n'attend la localisation des mairies déléguées que quelques secondes (sinon : positions approximatives pour les autres)
+  function waitMairies(ms) {
+    if (!S.mairiesP) return Promise.resolve();
+    return Promise.race([S.mairiesP, new Promise(function (r) { setTimeout(r, ms); })]);
+  }
+  function mairieStatus(base) {
+    var tot = S.delegues.length, ok = S.delegues.filter(function (n) { return !n.approx; }).length;
+    $('zStatus').textContent = base + ' Mairies déléguées localisées : ' + ok + '/' + tot + (ok < tot ? ' (les autres : centre de l\'ancienne commune, position approximative)' : '') + '.';
+  }
+  function polyFromGeom(g) {
+    if (!g) return null;
+    var polys = g.type === 'Polygon' ? [g.coordinates] : (g.type === 'MultiPolygon' ? g.coordinates : []);
+    return polys.map(function (pg) {
+      var ring = pg[0], b = [Infinity, Infinity, -Infinity, -Infinity];
+      ring.forEach(function (q) { if (q[0] < b[0]) b[0] = q[0]; if (q[1] < b[1]) b[1] = q[1]; if (q[0] > b[2]) b[2] = q[0]; if (q[1] > b[3]) b[3] = q[1]; });
+      return { ring: ring, bbox: b };
+    });
+  }
+  function pip(x, y, ring) {
+    var inside = false;
+    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      var xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
+      if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) inside = !inside;
+    }
+    return inside;
+  }
+  function inPolys(x, y, polys) {
+    for (var q = 0; q < polys.length; q++) {
+      var b = polys[q].bbox;
+      if (x < b[0] || x > b[2] || y < b[1] || y > b[3]) continue;
+      if (pip(x, y, polys[q].ring)) return true;
+    }
+    return false;
+  }
+  // contours des anciennes communes (servent uniquement à rattacher les mairies OpenStreetMap à la bonne ancienne commune)
+  function loadContours() {
+    if (S.contoursP) return S.contoursP;
+    S.contours = new Map();
+    S.contoursP = fetchJson('https://geo.api.gouv.fr/communes_associees_deleguees?codeDepartement=61&fields=nom,code,contour&format=json&geometry=contour', 120000).then(function (arr) {
+      arr.forEach(function (c) {
+        var pl = polyFromGeom(c.contour);
+        if (pl && pl.length) S.contours.set('d' + c.code, pl);
+      });
+      return S.contours;
+    });
+    S.contoursP.catch(function () { S.contoursP = null; });
+    return S.contoursP;
+  }
+  var OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+  function loadTownhalls() {
+    var q = '[out:json][timeout:60];nwr["amenity"="townhall"](48.2,-1.2,49.1,1.3);out center tags;';
+    function attempt(k, last) {
+      if (k >= OVERPASS.length) return Promise.reject(last || new Error('Overpass indisponible'));
+      return fetchJson(OVERPASS[k] + '?data=' + encodeURIComponent(q), 70000).then(function (j) {
+        return (j.elements || []).map(function (e) {
+          return { lat: e.lat != null ? e.lat : (e.center && e.center.lat), lon: e.lon != null ? e.lon : (e.center && e.center.lon), name: (e.tags && e.tags.name) || '' };
+        }).filter(function (t) { return t.lat != null && t.lon != null; });
+      }).catch(function (e) { return attempt(k + 1, e); });
+    }
+    return attempt(0, null);
+  }
+  function upgradeDelegMairies() {
+    var todo = S.delegues.filter(function (n) { return n.approx; });
+    if (!todo.length) return Promise.resolve(0);
+    return Promise.all([loadContours(), loadTownhalls()]).then(function (r) {
+      var contours = r[0], th = r[1], count = 0;
+      todo.forEach(function (n) {
+        var polys = contours.get(n.key);
+        if (!polys) return;
+        var inside = th.filter(function (t) { return inPolys(t.lon, t.lat, polys); });
+        if (!inside.length) return;
+        inside.sort(function (a, b) {
+          var sa = /mairie/i.test(a.name) ? 0 : 1, sb = /mairie/i.test(b.name) ? 0 : 1;
+          return sa !== sb ? sa - sb : hav(a, n) - hav(b, n);
+        });
+        n.lat = inside[0].lat; n.lon = inside[0].lon; n.approx = false; count++;
+      });
+      return count;
+    });
+  }
+
+  // ---------- trajet A -> B : mairies proches du trajet direct, à ajouter par clic ----------
+  function abNote(html, cls) { $('abNotice').innerHTML = html ? '<div class="msg ' + (cls || 'warn') + '">' + html + '</div>' : ''; }
+  function osrmDirect(A, B) {
+    var coords = A.lon.toFixed(5) + ',' + A.lat.toFixed(5) + ';' + B.lon.toFixed(5) + ',' + B.lat.toFixed(5);
+    return fetchJson('https://router.project-osrm.org/route/v1/driving/' + coords + '?overview=full&geometries=geojson', 25000).then(function (j) {
+      if (j.code !== 'Ok') throw new Error(j.code || 'OSRM');
+      var r = j.routes[0];
+      return { min: r.duration / 60, km: r.distance / 1000, geom: r.geometry.coordinates.map(function (c) { return [c[1], c[0]]; }) };
+    });
+  }
+  // points dont la distance au tracé est <= tolKm, avec position le long du tracé (km) et distance (km), triés dans l'ordre de passage
+  function onRoute(line, cands, tolKm) {
+    if (!line || line.length < 2 || !(tolKm > 0)) return [];
+    var kx = 111.32 * Math.cos(line[0][0] * Math.PI / 180), ky = 111.32, i;
+    var P = line.map(function (q) { return [q[1] * kx, q[0] * ky]; });
+    var cum = [0], minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (i = 0; i < P.length; i++) {
+      if (i) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+      minX = Math.min(minX, P[i][0]); maxX = Math.max(maxX, P[i][0]); minY = Math.min(minY, P[i][1]); maxY = Math.max(maxY, P[i][1]);
+    }
+    var res = [];
+    cands.forEach(function (c) {
+      var cx = c.lon * kx, cy = c.lat * ky;
+      if (cx < minX - tolKm || cx > maxX + tolKm || cy < minY - tolKm || cy > maxY + tolKm) return;
+      var best = Infinity, pos = 0;
+      for (var s = 0; s < P.length - 1; s++) {
+        var ax = P[s][0], ay = P[s][1], dx = P[s + 1][0] - ax, dy = P[s + 1][1] - ay, l2 = dx * dx + dy * dy;
+        var t = l2 ? ((cx - ax) * dx + (cy - ay) * dy) / l2 : 0;
+        t = Math.max(0, Math.min(1, t));
+        var d = Math.hypot(cx - (ax + t * dx), cy - (ay + t * dy));
+        if (d < best) { best = d; pos = cum[s] + t * Math.sqrt(l2); }
+      }
+      if (best <= tolKm) res.push({ n: c, pos: pos, d: best });
+    });
+    res.sort(function (a, b) { return a.pos - b.pos; });
+    return res;
+  }
+  function abRadiusKm() { return (parseFloat($('abRadius').value) || 500) / 1000; }
+  function abRadiusLabel() { var m = parseFloat($('abRadius').value) || 500; return m >= 1000 ? (m / 1000) + ' km' : m + ' m'; }
+
+  function runAB() {
+    var A = findStart($('abFrom').value), B = findStart($('abTo').value);
+    if (!A || !B) { abNote('Choisissez la ville de départ et la ville d\'arrivée dans la liste proposée.', 'err'); return; }
+    if (A.key === B.key) { abNote('Départ et arrivée identiques : choisissez deux communes différentes.', 'err'); return; }
+    if (S.abBusy) { S.abPending = true; return; }
+    abNote('');
+    S.abBusy = true; $('abGo').disabled = true; ST($('abStatus'), 'Préparation des mairies…');
+    loadDelegues().then(function () { buildList(); }, function (e) {
+      abNote('Communes déléguées indisponibles (' + esc(e.message) + ') : communes actuelles uniquement.', 'warn');
+    }).then(function () {
+      ST($('abStatus'), 'Calcul du trajet le plus court et des détours (serveur OSRM)…');
+      var first = (A.approx || B.approx) ? waitMairies(4000) : Promise.resolve();
+      return Promise.all([first.then(function () { return osrmDirect(A, B); }), waitMairies(4000)]).then(function (r) { return r[0]; });
+    }).then(function (direct) {
+      var skipDone = $('skipDone').checked;
+      var cands = getPool(true).filter(function (n) { return n.key !== A.key && n.key !== B.key && !(skipDone && S.done.has(n.key)); });
+      S.abs = { A: A, B: B, direct: direct, cands: cands, sel: [], info: {}, avail: [], mx: null, gcache: {}, near: onRoute(direct.geom, cands, abRadiusKm()) };
+      return abRefresh(true);
+    }).catch(function (e) {
+      abNote('Erreur : ' + esc(e.message) + ' (le serveur de routage OSRM est peut-être indisponible).', 'err');
+    }).then(function () {
+      S.abBusy = false; $('abGo').disabled = false; if (!S.abGeo) ST($('abStatus'), '');
+      if (S.abPending) { S.abPending = false; runAB(); }
+    });
+  }
+
+  // matrice des temps entre A, B, les étapes et toutes les mairies proches : un seul appel OSRM, réutilisé à chaque clic
+  function abBuildMatrix(st) {
+    var seen = new Set([st.A.key, st.B.key]), nodes = [st.A, st.B];
+    st.sel.forEach(function (n) { if (!seen.has(n.key)) { seen.add(n.key); nodes.push(n); } });
+    var room = Math.max(0, 100 - nodes.length);
+    var extra = st.near.filter(function (c) { return !seen.has(c.n.key); }).sort(function (a, b) { return a.d - b.d; });
+    st.hidden = Math.max(0, extra.length - room);
+    extra.slice(0, room).forEach(function (c) { seen.add(c.n.key); nodes.push(c.n); });
+    return osrmTable(nodes).then(function (j) {
+      var idx = new Map();
+      nodes.forEach(function (n, i) { idx.set(n.key, i); });
+      st.mx = { idx: idx, M: j.durations, D: j.distances };
+      return st.mx;
+    });
+  }
+  // temps de l'itinéraire courant + surcoût d'un détour par chaque mairie proche (meilleure position d'insertion) : calcul local
+  function abCompute(st) {
+    var stopMin = Math.max(0, parseFloat($('stopMin').value) || 0), mx = st.mx, M = mx.M, Dm = mx.D;
+    var seqN = [st.A].concat(st.sel, [st.B]), seq = seqN.map(function (n) { return mx.idx.get(n.key); }), n = seq.length, t = 0, d = 0, i;
+    for (i = 0; i < n - 1; i++) { t += M[seq[i]][seq[i + 1]]; d += Dm[seq[i]][seq[i + 1]]; }
+    var selKeys = new Set(st.sel.map(function (x) { return x.key; }));
+    var avail = st.near.filter(function (c) { return !selKeys.has(c.n.key) && mx.idx.has(c.n.key); }).sort(function (a, b) { return a.pos - b.pos; });
+    var info = {};
+    avail.forEach(function (c) {
+      var ci = mx.idx.get(c.n.key), best = Infinity, bp = 0;
+      for (var x = 0; x < n - 1; x++) {
+        var u = seq[x], v = seq[x + 1];
+        if (M[u][ci] == null || M[ci][v] == null || M[u][v] == null) continue;
+        var delta = M[u][ci] + M[ci][v] - M[u][v];
+        if (delta < best) { best = delta; bp = x; }
+      }
+      info[c.n.key] = { min: isFinite(best) ? Math.max(0, best / 60) : null, pos: bp };
+    });
+    st.info = info; st.avail = avail;
+    st.totals = { drive: t / 60, min: t / 60 + st.sel.length * stopMin, km: d / 1000, stopMin: stopMin };
+  }
+  // tracé routier de l'itinéraire courant : récupéré en arrière-plan (affiché en lignes droites pointillées en attendant)
+  function abGeom() {
+    var st = S.abs;
+    if (!st.sel.length) { st.geom = st.direct.geom; S.abGTok = (S.abGTok || 0) + 1; S.abGeo = false; return; }
+    var seq = [st.A].concat(st.sel, [st.B]), key = seq.map(function (n) { return n.key; }).join('|');
+    st.gcache = st.gcache || {};
+    if (st.gcache[key]) { st.geom = st.gcache[key]; S.abGTok = (S.abGTok || 0) + 1; S.abGeo = false; return; }
+    st.geom = null;
+    var tok = S.abGTok = (S.abGTok || 0) + 1;
+    S.abGeo = true;
+    osrmGeometry(seq).then(function (g) {
+      st.gcache[key] = g;
+      if (tok === S.abGTok && S.abs === st) { st.geom = g; drawAB(false); }
+    }).catch(function () { /* on garde les lignes droites */ }).then(function () {
+      if (tok === S.abGTok) S.abGeo = false;
+    });
+  }
+  function abRefresh(fit) {
+    var st = S.abs;
+    var ready = st.mx ? Promise.resolve(st.mx) : abBuildMatrix(st);
+    return ready.then(function () {
+      abCompute(st); abGeom(); renderAB(fit);
+    });
+  }
+  function abQueue() {
+    clearTimeout(S.abT);
+    S.abT = setTimeout(function () {
+      if (S.abRBusy) { S.abRPend = true; return; }
+      S.abRBusy = true; ST($('abStatus'), 'Mise à jour…');
+      abRefresh(false).catch(function (e) { abNote('Mise à jour impossible (' + esc(e.message) + ').', 'err'); }).then(function () {
+        S.abRBusy = false; if (!S.abGeo) ST($('abStatus'), '');
+        if (S.abRPend) { S.abRPend = false; abQueue(); }
+      });
+    }, 80);
+  }
+  function abToggle(key) {
+    var st = S.abs;
+    if (!st) return;
+    var i = -1;
+    st.sel.forEach(function (s, k) { if (s.key === key) i = k; });
+    if (i >= 0) st.sel.splice(i, 1);
+    else {
+      var c = null;
+      st.near.forEach(function (x) { if (x.n.key === key) c = x; });
+      if (!c) return;
+      var inf = st.info[key], pos = inf ? Math.min(inf.pos, st.sel.length) : st.sel.length;
+      st.sel.splice(pos, 0, c.n);
+    }
+    abQueue();
+  }
+
+  function renderAB(fit) {
+    var st = S.abs, T = st.totals, pts = [st.A].concat(st.sel, [st.B]);
+    $('abResult').style.display = '';
+    var extra = T.min - st.direct.min;
+    $('abKpis').innerHTML =
+      '<div class="kpi"><b>' + fmtMin(st.direct.min) + '</b><span>trajet le plus court (' + Math.round(st.direct.km) + ' km)</span></div>' +
+      '<div class="kpi"><b>' + fmtMin(T.min) + '</b><span>avec vos étapes (route ' + fmtMin(T.drive) + ' + pose ' + st.sel.length + ' × ' + T.stopMin + ' min) – ' + Math.round(T.km) + ' km</span></div>' +
+      '<div class="kpi"><b>' + (extra >= 0 ? '+' : '') + Math.round(extra) + ' min</b><span>par rapport au trajet direct</span></div>' +
+      '<div class="kpi"><b>' + st.sel.length + '</b><span>mairie(s) ajoutée(s) par clic</span></div>';
+
+    exportControl($('abExports'), $('abExportNote'), pts, 'trajet-orne', st.sel.length ? st.sel[0] : st.B);
+
+    var html = '';
+    pts.forEach(function (n, i) {
+      var end = i === 0 || i === pts.length - 1;
+      var tag = i === 0 ? ' <span class="muted">(départ A)</span>' : (i === pts.length - 1 ? ' <span class="muted">(arrivée B)</span>' : '');
+      html += '<li>' + esc(n.nom) + (n.deleg ? ' <span class="muted">(déléguée)</span>' : '') + (n.approx ? ' <span class="muted" title="mairie non localisée : centre de la commune">≈</span>' : '') + tag +
+        (end ? '' : ' <button type="button" class="sm" data-k="' + esc(n.key) + '">Retirer</button>') + '</li>';
+    });
+    $('abStops').innerHTML = html;
+
+    var nh = '';
+    st.avail.forEach(function (c) {
+      var n = c.n, inf = st.info[n.key];
+      nh += '<li>' + esc(n.nom) + (n.deleg ? ' <span class="muted">(déléguée)</span>' : '') + (n.approx ? ' <span class="muted" title="mairie non localisée : centre de la commune">≈</span>' : '') +
+        ' <b>(' + (inf && inf.min != null ? '+' + Math.round(inf.min) + ' min' : 'n/d') + ')</b> <span class="muted">à ' + Math.round(c.d * 1000) + ' m du trajet</span> ' +
+        '<button type="button" class="sm" data-k="' + esc(n.key) + '">Ajouter</button></li>';
+    });
+    $('abNear').innerHTML = nh || '<li class="muted">Aucune mairie (non faite) à moins de ' + abRadiusLabel() + ' du trajet direct : élargissez le rayon.</li>';
+    $('abNearInfo').textContent = '(à moins de ' + abRadiusLabel() + ' : ' + st.near.length + (st.hidden ? ' – ' + st.hidden + ' non chiffrée(s), limite de 100 points' : '') + ')';
+    drawAB(fit);
+  }
+
+  function abPopup(n, selected, inf) {
+    var d = document.createElement('div');
+    d.innerHTML = '<b>' + esc(n.nom) + '</b>' + (n.deleg ? ' (déléguée)' : '') + '<br>' +
+      (selected ? 'Étape de l\'itinéraire' : (inf && inf.min != null ? 'Détour : +' + Math.round(inf.min) + ' min' : 'Détour : n/d')) + '<br>';
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = 'sm'; b.style.marginTop = '6px';
+    b.textContent = selected ? 'Retirer de l\'itinéraire' : 'Ajouter à l\'itinéraire';
+    b.onclick = function () { if (S.abmap) S.abmap.closePopup(); abToggle(n.key); };
+    d.appendChild(b);
+    return d;
+  }
+
+  function drawAB(fit) {
+    if (typeof L === 'undefined') { $('abMap').innerHTML = '<div class="muted" style="padding:12px">Carte indisponible (Leaflet non chargé). Les listes restent utilisables.</div>'; return; }
+    try {
+      var st = S.abs;
+      if (!S.abmap) { S.abmap = L.map('abMap'); addBase(S.abmap); }
+      if (S.ablayer) S.ablayer.remove();
+      S.ablayer = L.layerGroup().addTo(S.abmap);
+      var base = st.direct.geom;
+      if (st.sel.length) L.polyline(base, { color: '#888', weight: 3, opacity: .8, dashArray: '4 6' }).bindTooltip('Trajet direct').addTo(S.ablayer);
+      var haveGeom = !st.sel.length || (st.geom && st.geom.length);
+      var line = !st.sel.length ? base : (haveGeom ? st.geom : [st.A].concat(st.sel, [st.B]).map(function (n) { return [n.lat, n.lon]; }));
+      L.polyline(line, { color: '#1f6feb', weight: 4, opacity: .85, dashArray: haveGeom ? null : '6 6' }).addTo(S.ablayer);
+      st.avail.forEach(function (c) {
+        var n = c.n, inf = st.info[n.key];
+        var lab = esc(n.nom) + ' (' + (inf && inf.min != null ? '+' + Math.round(inf.min) + ' min' : 'n/d') + ')';
+        var icon = L.divIcon({ className: '', html: '<div style="width:24px;height:24px;display:flex;align-items:center;justify-content:center"><div style="width:12px;height:12px;background:' + (n.approx ? '#fff' : '#d97706') + ';border:2px solid #d97706;border-radius:' + (n.deleg ? '2px' : '50%') + '"></div></div>', iconSize: [24, 24], iconAnchor: [12, 12] });
+        var mk = L.marker([n.lat, n.lon], { icon: icon }).bindTooltip(lab, { permanent: true, interactive: true, direction: 'right', offset: [10, 0], className: 'abtip' }).bindPopup(abPopup(n, false, inf)).addTo(S.ablayer);
+        // un clic sur l'étiquette ajoute directement la mairie à l'itinéraire
+        mk.on('tooltipopen', function (ev) {
+          var te = ev.tooltip && ev.tooltip.getElement && ev.tooltip.getElement();
+          if (!te || te._abBound) return;
+          te._abBound = true; te.title = 'Cliquer pour ajouter à l\'itinéraire';
+          L.DomEvent.on(te, 'click', function (e2) { L.DomEvent.stop(e2); abToggle(n.key); });
+        });
+      });
+      var pts = [st.A].concat(st.sel, [st.B]);
+      pts.forEach(function (n, i) {
+        var end = i === 0 || i === pts.length - 1;
+        var bg = i === 0 ? '#1a7f37' : (i === pts.length - 1 ? '#b42318' : '#14213d');
+        var label = i === 0 ? 'A' : (i === pts.length - 1 ? 'B' : i);
+        var sz = end ? 26 : 22;
+        var m = L.marker([n.lat, n.lon], { icon: L.divIcon({ className: '', html: '<div style="background:' + bg + ';color:#fff;border-radius:' + (n.deleg ? '3px' : '50%') + ';width:' + sz + 'px;height:' + sz + 'px;line-height:' + sz + 'px;text-align:center;font-size:11px;font-weight:700;border:2px solid #fff">' + label + '</div>', iconSize: [26, 26], iconAnchor: [13, 13] }) }).bindTooltip(esc(n.nom)).addTo(S.ablayer);
+        if (!end) m.bindPopup(abPopup(n, true));
+      });
+      if (fit) S.abmap.fitBounds(L.latLngBounds(base), { padding: [30, 30] });
+      setTimeout(function () { S.abmap.invalidateSize(); }, 100);
+    } catch (e) { /* carte non critique */ }
+  }
+
+  // ---------- événements ----------
+  $('go').addEventListener('click', run);
+  $('zonesBtn').addEventListener('click', runZones);
+  $('abGo').addEventListener('click', runAB);
+  $('abRadius').addEventListener('change', function () {
+    var st = S.abs;
+    if (!st) return;
+    st.near = onRoute(st.direct.geom, st.cands, abRadiusKm());
+    st.mx = null;
+    abQueue();
+  });
+  function abClick(e) {
+    var b = e.target.closest ? e.target.closest('button[data-k]') : null;
+    if (b) abToggle(b.getAttribute('data-k'));
+  }
+  $('abNear').addEventListener('click', abClick);
+  $('abStops').addEventListener('click', abClick);
+  Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) {
+    b.addEventListener('click', function () {
+      var t = b.getAttribute('data-tab');
+      S.tab = t;
+      $('tabTour').style.display = t === 'tour' ? 'grid' : 'none';
+      $('tabAB').style.display = t === 'ab' ? 'grid' : 'none';
+      Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (x) { x.classList.toggle('active', x === b); });
+      setTimeout(function () { [S.map, S.zmap, S.abmap].forEach(function (m) { if (m) m.invalidateSize(); }); }, 100);
+    });
+  });
+  $('start').addEventListener('keydown', function (e) { if (e.key === 'Enter') run(); });
+  $('duration').addEventListener('change', function () { $('customMin').style.display = this.value === 'custom' ? '' : 'none'; });
+  $('geoBtn').addEventListener('click', function () {
+    var btn = $('geoBtn');
+    if (!navigator.geolocation) { notice('Géolocalisation non disponible sur ce navigateur. Saisissez la ville de départ à la main.', 'err'); return; }
+    if (window.isSecureContext === false) {
+      notice('Ce navigateur bloque la géolocalisation pour une page ouverte hors HTTPS (par exemple un fichier local ou un lien file://). Saisissez la ville de départ à la main, ou ouvrez la page depuis une adresse https://.', 'err'); return;
+    }
+    btn.disabled = true; ST($('status'), 'Recherche de votre position (autorisez l\'accès dans la fenêtre du navigateur)…');
+    var done = function () { btn.disabled = false; ST($('status'), ''); };
+    var ok = function (p) {
+      done();
+      var me = { lat: p.coords.latitude, lon: p.coords.longitude }, best = null, bd = Infinity;
+      S.communes.forEach(function (n) { var d = hav(me, n); if (d < bd) { bd = d; best = n; } });
+      if (best) {
+        $('start').value = best.nom;
+        notice(bd > 60 ? 'Vous semblez éloigné de l\'Orne (commune la plus proche à ' + Math.round(bd) + ' km) : ' + esc(best.nom) + ' sélectionnée.' : 'Commune la plus proche : ' + esc(best.nom) + ' (' + bd.toFixed(1) + ' km).', bd > 60 ? 'warn' : 'ok');
+      }
+    };
+    var fail = function (e) {
+      done();
+      var c = e && e.code;
+      notice(c === 1 ? 'Accès à la position refusé : autorisez la localisation pour ce site dans les réglages du navigateur (et activez la localisation du téléphone), puis réessayez.'
+        : c === 2 ? 'Position indisponible : activez la localisation (GPS) du téléphone puis réessayez.'
+        : c === 3 ? 'Délai dépassé : la position n\'a pas pu être obtenue. Réessayez, de préférence à l\'extérieur ou avec la localisation activée.'
+        : 'Position indisponible' + (e && e.message ? ' (' + esc(e.message) + ')' : '') + '.', 'err');
+    };
+    // 1re tentative en position approximative (rapide, réseau/wifi) ; si délai dépassé ou indisponible, 2e tentative en haute précision (GPS)
+    navigator.geolocation.getCurrentPosition(ok, function (e) {
+      if (e && e.code === 1) { fail(e); return; }
+      navigator.geolocation.getCurrentPosition(ok, fail, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+    }, { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 });
+  });
+  $('markDone').addEventListener('click', function () {
+    var ab = S.tab === 'ab', st = ab ? S.abs : S.route, say = ab ? abNote : notice;
+    if (!st) { say('Aucun itinéraire affiché dans cet onglet pour le moment.', 'warn'); return; }
+    var list;
+    if (ab) { list = st.sel.slice(); if ($('abEnds').checked) { list.push(st.A); list.push(st.B); } }
+    else { list = st.route.slice(); if (st.inclStart) list.push(st.start); }
+    list.forEach(function (n) { S.done.add(n.key); });
+    saveDone(); updateProgress();
+    $('progress').textContent += ' – ' + list.length + ' commune(s) de l\'itinéraire marquée(s) comme faites.';
+    say(list.length + ' commune(s) marquée(s) comme faites. Elles seront exclues des prochains calculs (si l\'option est cochée).', 'ok');
+  });
+  $('resetDone').addEventListener('click', function () {
+    if (window.confirm('Effacer toute la progression enregistrée dans ce navigateur ?')) { S.done = new Set(); saveDone(); updateProgress(); notice('Progression réinitialisée.', 'ok'); }
+  });
+
+  init();
+})();
+</script>
+</body>
+</html>
