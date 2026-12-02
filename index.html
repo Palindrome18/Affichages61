@@ -166,6 +166,7 @@
       <div>
         <label for="abFrom">Ville de départ (A)</label>
         <input type="text" id="abFrom" list="communesList" placeholder="ex. Alençon" autocomplete="off" disabled>
+        <div class="row" style="margin-top:6px"><button type="button" id="abGeoBtn" disabled>Ma position</button></div>
       </div>
       <div>
         <label for="abTo">Ville d'arrivée (B)</label>
@@ -275,7 +276,7 @@
           .sort(function (a, b) { return a.nom.localeCompare(b.nom, 'fr'); });
         buildList();
         ST($('status'), S.communes.length + ' communes chargées ; chargement des anciennes communes…'); ST($('abStatus'), '');
-        $('start').disabled = false; $('abFrom').disabled = false; $('abTo').disabled = false; $('abGo').disabled = false; $('go').disabled = false; $('zonesBtn').disabled = false; $('geoBtn').disabled = false;
+        $('start').disabled = false; $('abFrom').disabled = false; $('abTo').disabled = false; $('abGo').disabled = false; $('go').disabled = false; $('zonesBtn').disabled = false; $('geoBtn').disabled = false; $('abGeoBtn').disabled = false;
         updateProgress();
         return loadDelegues().then(function () {
           buildList(); updateProgress();
@@ -1307,27 +1308,27 @@
   });
   $('start').addEventListener('keydown', function (e) { if (e.key === 'Enter') run(); });
   $('duration').addEventListener('change', function () { $('customMin').style.display = this.value === 'custom' ? '' : 'none'; });
-  $('geoBtn').addEventListener('click', function () {
-    var btn = $('geoBtn');
-    if (!navigator.geolocation) { notice('Géolocalisation non disponible sur ce navigateur. Saisissez la ville de départ à la main.', 'err'); return; }
+  function geoFind(btn, input, say) {
+    if (!navigator.geolocation) { say('Géolocalisation non disponible sur ce navigateur. Saisissez la ville de départ à la main.', 'err'); return; }
     if (window.isSecureContext === false) {
-      notice('Ce navigateur bloque la géolocalisation pour une page ouverte hors HTTPS (par exemple un fichier local ou un lien file://). Saisissez la ville de départ à la main, ou ouvrez la page depuis une adresse https://.', 'err'); return;
+      say('Ce navigateur bloque la géolocalisation pour une page ouverte hors HTTPS (par exemple un fichier local ou un lien file://). Saisissez la ville de départ à la main, ou ouvrez la page depuis une adresse https://.', 'err'); return;
     }
-    btn.disabled = true; ST($('status'), 'Recherche de votre position (autorisez l\'accès dans la fenêtre du navigateur)…');
-    var done = function () { btn.disabled = false; ST($('status'), ''); };
+    var stEl = btn.id === 'abGeoBtn' ? $('abStatus') : $('status');
+    btn.disabled = true; ST(stEl, 'Recherche de votre position (autorisez l\'accès dans la fenêtre du navigateur)…');
+    var done = function () { btn.disabled = false; ST(stEl, ''); };
     var ok = function (p) {
       done();
       var me = { lat: p.coords.latitude, lon: p.coords.longitude }, best = null, bd = Infinity;
       S.communes.forEach(function (n) { var d = hav(me, n); if (d < bd) { bd = d; best = n; } });
       if (best) {
-        $('start').value = best.nom;
-        notice(bd > 60 ? 'Vous semblez éloigné de l\'Orne (commune la plus proche à ' + Math.round(bd) + ' km) : ' + esc(best.nom) + ' sélectionnée.' : 'Commune la plus proche : ' + esc(best.nom) + ' (' + bd.toFixed(1) + ' km).', bd > 60 ? 'warn' : 'ok');
+        input.value = best.nom;
+        say(bd > 60 ? 'Vous semblez éloigné de l\'Orne (commune la plus proche à ' + Math.round(bd) + ' km) : ' + esc(best.nom) + ' sélectionnée.' : 'Commune la plus proche : ' + esc(best.nom) + ' (' + bd.toFixed(1) + ' km).', bd > 60 ? 'warn' : 'ok');
       }
     };
     var fail = function (e) {
       done();
       var c = e && e.code;
-      notice(c === 1 ? 'Accès à la position refusé : autorisez la localisation pour ce site dans les réglages du navigateur (et activez la localisation du téléphone), puis réessayez.'
+      say(c === 1 ? 'Accès à la position refusé : autorisez la localisation pour ce site dans les réglages du navigateur (et activez la localisation du téléphone), puis réessayez.'
         : c === 2 ? 'Position indisponible : activez la localisation (GPS) du téléphone puis réessayez.'
         : c === 3 ? 'Délai dépassé : la position n\'a pas pu être obtenue. Réessayez, de préférence à l\'extérieur ou avec la localisation activée.'
         : 'Position indisponible' + (e && e.message ? ' (' + esc(e.message) + ')' : '') + '.', 'err');
@@ -1337,7 +1338,9 @@
       if (e && e.code === 1) { fail(e); return; }
       navigator.geolocation.getCurrentPosition(ok, fail, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
     }, { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 });
-  });
+  }
+  $('geoBtn').addEventListener('click', function () { geoFind($('geoBtn'), $('start'), notice); });
+  $('abGeoBtn').addEventListener('click', function () { geoFind($('abGeoBtn'), $('abFrom'), abNote); });
   $('markDone').addEventListener('click', function () {
     var ab = S.tab === 'ab', st = ab ? S.abs : S.route, say = ab ? abNote : notice;
     if (!st) { say('Aucun itinéraire affiché dans cet onglet pour le moment.', 'warn'); return; }
