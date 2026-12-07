@@ -164,13 +164,13 @@
     <h2>Trajet de A vers B</h2>
     <div class="grid">
       <div>
-        <label for="abFrom">Ville de départ (A)</label>
-        <input type="text" id="abFrom" list="communesList" placeholder="ex. Alençon" autocomplete="off" disabled>
+        <label for="abFrom">Départ (A) : commune, adresse ou « Ma position »</label>
+        <input type="text" id="abFrom" list="communesList" placeholder="ex. Alençon ou 8 rue de la Poterne, Alençon" autocomplete="off" disabled>
         <div class="row" style="margin-top:6px"><button type="button" id="abGeoBtn" disabled>Ma position</button></div>
       </div>
       <div>
-        <label for="abTo">Ville d'arrivée (B)</label>
-        <input type="text" id="abTo" list="communesList" placeholder="ex. Flers" autocomplete="off" disabled>
+        <label for="abTo">Arrivée (B) : commune ou adresse précise</label>
+        <input type="text" id="abTo" list="communesList" placeholder="ex. Flers ou 12 rue de la Gare, Flers" autocomplete="off" disabled>
       </div>
       <div>
         <label for="abRadius">Mairies proposées à moins de</label>
@@ -1082,15 +1082,40 @@
   function abRadiusKm() { return (parseFloat($('abRadius').value) || 500) / 1000; }
   function abRadiusLabel() { var m = parseFloat($('abRadius').value) || 500; return m >= 1000 ? (m / 1000) + ' km' : m + ' m'; }
 
+  // résout un champ : « Votre position » (GPS), une commune de la liste (→ sa mairie) ou une adresse précise (géocodage IGN)
+  var POS_LABEL = 'Votre position';
+  function resolveEnd(txt, which) {
+    var t = (txt || '').trim(), k = norm(t), msgs = [];
+    if (!k) return Promise.resolve({ node: null, msgs: msgs });
+    if ((k === norm(POS_LABEL) || k === 'ma position') && S.myPos) {
+      return Promise.resolve({ node: { key: 'pos', nom: POS_LABEL, lat: S.myPos.lat, lon: S.myPos.lon, custom: true, deleg: false, approx: false }, msgs: msgs });
+    }
+    var c = findStart(t);
+    if (c) return Promise.resolve({ node: c, msgs: msgs });
+    if (k === norm(POS_LABEL) || k === 'ma position') return Promise.resolve({ node: null, msgs: ['Votre position n\'est pas encore connue : cliquez sur « Ma position » (autorisation du navigateur requise).'] });
+    // adresse précise : géocodage IGN (Géoplateforme), résultats favorisés autour de l'Orne
+    return fetchJson('https://data.geopf.fr/geocodage/search?q=' + encodeURIComponent(t) + '&limit=1&lat=48.6&lon=0.1', 12000).then(function (j) {
+      var f = j && j.features && j.features[0];
+      if (!f || !f.geometry) return { node: null, msgs: ['Adresse introuvable : « ' + esc(t) + ' ». Précisez (numéro, rue, ville) ou choisissez une commune de la liste.'] };
+      var pr = f.properties || {}, lab = pr.label || t;
+      msgs.push((which === 'A' ? 'Départ trouvé' : 'Arrivée trouvée') + ' : ' + esc(lab) + (pr.type && pr.type !== 'housenumber' ? ' (position approximative : ' + esc(pr.type === 'street' ? 'milieu de la rue' : pr.type === 'municipality' ? 'centre de la commune' : pr.type) + ')' : '') + '.');
+      return { node: { key: 'adr:' + which, nom: lab, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], custom: true, deleg: false, approx: false }, msgs: msgs, score: pr.score };
+    }, function (e) { return { node: null, msgs: ['Recherche d\'adresse indisponible (' + esc(e.message) + '). Choisissez une commune de la liste.'] }; });
+  }
   function runAB() {
-    var A = findStart($('abFrom').value), B = findStart($('abTo').value);
-    if (!A || !B) { abNote('Choisissez la ville de départ et la ville d\'arrivée dans la liste proposée.', 'err'); return; }
-    if (A.key === B.key) { abNote('Départ et arrivée identiques : choisissez deux communes différentes.', 'err'); return; }
     if (S.abBusy) { S.abPending = true; return; }
     abNote('');
-    S.abBusy = true; $('abGo').disabled = true; ST($('abStatus'), 'Préparation des mairies…');
-    loadDelegues().then(function () { buildList(); }, function (e) {
-      abNote('Communes déléguées indisponibles (' + esc(e.message) + ') : communes actuelles uniquement.', 'warn');
+    S.abBusy = true; $('abGo').disabled = true; ST($('abStatus'), 'Recherche des adresses…');
+    var A, B, info = [];
+    Promise.all([resolveEnd($('abFrom').value, 'A'), resolveEnd($('abTo').value, 'B')]).then(function (r) {
+      A = r[0].node; B = r[1].node; info = r[0].msgs.concat(r[1].msgs);
+      if (!A || !B) { var er = new Error(info.join(' ') || 'Indiquez le départ et l\'arrivée (commune de la liste, adresse précise ou « Ma position »).'); er.soft = true; throw er; }
+      if (hav(A, B) < 0.05) { var e2 = new Error('Départ et arrivée identiques ou à moins de 50 m : choisissez deux points différents.'); e2.soft = true; throw e2; }
+      if (info.length) abNote(info.join('<br>'), 'ok');
+      ST($('abStatus'), 'Préparation des mairies…');
+      return loadDelegues().then(function () { buildList(); }, function (e) {
+        abNote('Communes déléguées indisponibles (' + esc(e.message) + ') : communes actuelles uniquement.', 'warn');
+      });
     }).then(function () {
       ST($('abStatus'), 'Calcul du trajet le plus court et des détours (serveur OSRM)…');
       var first = (A.approx || B.approx) ? waitMairies(4000) : Promise.resolve();
@@ -1101,7 +1126,8 @@
       S.abs = { A: A, B: B, direct: direct, cands: cands, sel: [], info: {}, avail: [], mx: null, gcache: {}, near: onRoute(direct.geom, cands, abRadiusKm()) };
       return abRefresh(true);
     }).catch(function (e) {
-      abNote('Erreur : ' + esc(e.message) + ' (le serveur de routage OSRM est peut-être indisponible).', 'err');
+      if (e && e.soft) abNote(e.message, 'err');
+      else abNote('Erreur : ' + esc(e.message) + ' (le serveur de routage OSRM est peut-être indisponible).', 'err');
     }).then(function () {
       S.abBusy = false; $('abGo').disabled = false; if (!S.abGeo) ST($('abStatus'), '');
       if (S.abPending) { S.abPending = false; runAB(); }
@@ -1308,7 +1334,7 @@
   });
   $('start').addEventListener('keydown', function (e) { if (e.key === 'Enter') run(); });
   $('duration').addEventListener('change', function () { $('customMin').style.display = this.value === 'custom' ? '' : 'none'; });
-  function geoFind(btn, input, say) {
+  function geoFind(btn, input, say, exact) {
     if (!navigator.geolocation) { say('Géolocalisation non disponible sur ce navigateur. Saisissez la ville de départ à la main.', 'err'); return; }
     if (window.isSecureContext === false) {
       say('Ce navigateur bloque la géolocalisation pour une page ouverte hors HTTPS (par exemple un fichier local ou un lien file://). Saisissez la ville de départ à la main, ou ouvrez la page depuis une adresse https://.', 'err'); return;
@@ -1319,6 +1345,12 @@
     var ok = function (p) {
       done();
       var me = { lat: p.coords.latitude, lon: p.coords.longitude }, best = null, bd = Infinity;
+      if (exact) {
+        S.myPos = { lat: me.lat, lon: me.lon, acc: p.coords.accuracy };
+        input.value = POS_LABEL;
+        say('Position obtenue' + (p.coords.accuracy ? ' (précision ≈ ' + Math.round(p.coords.accuracy) + ' m)' : '') + ' : le trajet partira de cet endroit exact. Elle reste dans votre navigateur.', 'ok');
+        return;
+      }
       S.communes.forEach(function (n) { var d = hav(me, n); if (d < bd) { bd = d; best = n; } });
       if (best) {
         input.value = best.nom;
@@ -1340,12 +1372,12 @@
     }, { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 });
   }
   $('geoBtn').addEventListener('click', function () { geoFind($('geoBtn'), $('start'), notice); });
-  $('abGeoBtn').addEventListener('click', function () { geoFind($('abGeoBtn'), $('abFrom'), abNote); });
+  $('abGeoBtn').addEventListener('click', function () { geoFind($('abGeoBtn'), $('abFrom'), abNote, true); });
   $('markDone').addEventListener('click', function () {
     var ab = S.tab === 'ab', st = ab ? S.abs : S.route, say = ab ? abNote : notice;
     if (!st) { say('Aucun itinéraire affiché dans cet onglet pour le moment.', 'warn'); return; }
     var list;
-    if (ab) { list = st.sel.slice(); if ($('abEnds').checked) { list.push(st.A); list.push(st.B); } }
+    if (ab) { list = st.sel.slice(); if ($('abEnds').checked) { list.push(st.A); list.push(st.B); } list = list.filter(function (n) { return !n.custom; }); }
     else { list = st.route.slice(); if (st.inclStart) list.push(st.start); }
     list.forEach(function (n) { S.done.add(n.key); });
     saveDone(); updateProgress();
