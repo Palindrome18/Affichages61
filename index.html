@@ -115,6 +115,7 @@
       </div>
     </div>
     <div class="row" style="margin-top:12px; gap:18px">
+      <label class="chk"><input type="checkbox" id="noToll"> Éviter les péages</label>
       <label class="chk" style="display:none"><input type="checkbox" id="loop" checked> Boucle (retour au départ)</label>
       <label class="chk" style="display:none"><input type="checkbox" id="inclStart" checked> Afficher aussi dans la ville de départ</label>
       
@@ -178,6 +179,7 @@
       </div>
     </div>
     <div class="row" style="margin-top:12px; gap:18px">
+      <label class="chk"><input type="checkbox" id="abNoToll"> Éviter les péages</label>
       <label class="chk" style="display:none"><input type="checkbox" id="abInclDeleg" checked> Inclure les anciennes communes (déléguées)</label>
       
       <label class="chk" style="display:none"><input type="checkbox" id="abAutoCalib" checked> Calibrer la vitesse sur les routes réelles (OSRM)</label>
@@ -433,15 +435,37 @@
   }
 
   // ---------- OSRM (temps routiers réels) ----------
+  // « éviter les péages » : OSRM accepte exclude=toll seulement si le serveur a été préparé pour ; sinon (erreur 400) on recalcule sans
+  function tollOn() { return !!($('noToll') && $('noToll').checked); }
+  function osrmGet(kind, coords, q) {
+    function run(t) {
+      return fetchJson('https://router.project-osrm.org/' + kind + '/v1/driving/' + coords + '?' + q + (t ? '&exclude=toll' : ''), 25000).then(function (j) {
+        if (j.code !== 'Ok') throw new Error(j.code || 'OSRM');
+        return j;
+      });
+    }
+    if (!tollOn() || S.tollOk === false) {
+      if (tollOn() && !S.tollWarned) { S.tollWarned = true; tollNote(); }
+      return run(false);
+    }
+    return run(true).then(function (j) { S.tollOk = true; return j; }, function (e) {
+      if (S.tollOk === true || !/HTTP 400|InvalidValue|InvalidQuery/.test(e.message)) throw e;
+      S.tollOk = false;
+      return run(false).then(function (j) { S.tollWarned = true; tollNote(); return j; });
+    });
+  }
+  function tollNote() {
+    var say = S.tab === 'ab' ? abNote : notice;
+    say('Le serveur de calcul public (OSRM) ne permet pas d\'éviter les péages : les durées et tracés affichés peuvent en emprunter. L\'export « Google Maps » évite bien les péages (paramètre avoid=tolls).', 'warn');
+  }
   function osrmTable(nodes) {
     var coords = nodes.map(function (n) { return n.lon.toFixed(5) + ',' + n.lat.toFixed(5); }).join(';');
-    return fetchJson('https://router.project-osrm.org/table/v1/driving/' + coords + '?annotations=duration,distance', 25000)
-      .then(function (j) { if (j.code !== 'Ok') throw new Error(j.code || 'OSRM'); return j; });
+    return osrmGet('table', coords, 'annotations=duration,distance');
   }
   function osrmGeometry(nodes) {
     var coords = nodes.map(function (n) { return n.lon.toFixed(5) + ',' + n.lat.toFixed(5); }).join(';');
-    return fetchJson('https://router.project-osrm.org/route/v1/driving/' + coords + '?overview=full&geometries=geojson', 25000)
-      .then(function (j) { if (j.code !== 'Ok') throw new Error(j.code || 'OSRM'); return j.routes[0].geometry.coordinates.map(function (c) { return [c[1], c[0]]; }); });
+    return osrmGet('route', coords, 'overview=full&geometries=geojson')
+      .then(function (j) { return j.routes[0].geometry.coordinates.map(function (c) { return [c[1], c[0]]; }); });
   }
 
   // calcule le total réel (min) et la distance (km) pour une séquence de nœuds, à partir des matrices indexées
@@ -492,7 +516,7 @@
       DETOUR = 1.35; o.info.textContent = 'Vitesse manuelle : ' + manual + ' km/h × détour 1,35 (non calibré).';
       return Promise.resolve({ speed: manual, detour: 1.35, auto: false });
     }
-    var key = center ? center.key : 'global';
+    var key = (center ? center.key : 'global') + (tollOn() ? '|nt' : '');
     S.calib = S.calib || {};
     function show(m) {
       DETOUR = m.detour;
@@ -540,18 +564,18 @@
   // here = true : le départ du 1er lien est omis, donc Google Maps utilise la position de l'appareil ;
   // tous les points (y compris le premier) deviennent alors des étapes
   function gmapsLinks(pts, here) {
-    var links = [], MAXW = 9, i = 0;
+    var links = [], MAXW = 9, i = 0, av = tollOn() ? '&avoid=tolls' : '';
     if (pts.length < 2 && !(here && pts.length)) return links;
     if (here) {
       var j0 = Math.min(MAXW, pts.length - 1), dest = pts[j0];
-      var u0 = 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' + ll(dest);
+      var u0 = 'https://www.google.com/maps/dir/?api=1&travelmode=driving' + av + '&destination=' + ll(dest);
       if (j0 > 0) u0 += '&waypoints=' + pts.slice(0, j0).map(ll).join('%7C');
       links.push({ url: u0, from: -1, to: j0 });
       i = j0;
     }
     while (i < pts.length - 1) {
       var j = Math.min(i + MAXW + 1, pts.length - 1);
-      var u = 'https://www.google.com/maps/dir/?api=1&travelmode=driving&origin=' + ll(pts[i]) + '&destination=' + ll(pts[j]);
+      var u = 'https://www.google.com/maps/dir/?api=1&travelmode=driving' + av + '&origin=' + ll(pts[i]) + '&destination=' + ll(pts[j]);
       if (j - i > 1) u += '&waypoints=' + pts.slice(i + 1, j).map(ll).join('%7C');
       links.push({ url: u, from: i, to: j });
       i = j;
@@ -1046,7 +1070,7 @@
   function abNote(html, cls) { $('abNotice').innerHTML = html ? '<div class="msg ' + (cls || 'warn') + '">' + html + '</div>' : ''; }
   function osrmDirect(A, B) {
     var coords = A.lon.toFixed(5) + ',' + A.lat.toFixed(5) + ';' + B.lon.toFixed(5) + ',' + B.lat.toFixed(5);
-    return fetchJson('https://router.project-osrm.org/route/v1/driving/' + coords + '?overview=full&geometries=geojson', 25000).then(function (j) {
+    return osrmGet('route', coords, 'overview=full&geometries=geojson').then(function (j) {
       if (j.code !== 'Ok') throw new Error(j.code || 'OSRM');
       var r = j.routes[0];
       return { min: r.duration / 60, km: r.distance / 1000, geom: r.geometry.coordinates.map(function (c) { return [c[1], c[0]]; }) };
@@ -1309,6 +1333,14 @@
   $('go').addEventListener('click', run);
   $('zonesBtn').addEventListener('click', runZones);
   $('abGo').addEventListener('click', runAB);
+  function syncToll(src) {
+    var on = $(src).checked;
+    $('noToll').checked = on; $('abNoToll').checked = on;
+    S.tollWarned = false;
+    if (S.abs) abNote('Option « éviter les péages » modifiée : cliquez sur « Calculer le trajet » pour recalculer (vos étapes ajoutées seront réinitialisées).', 'warn');
+  }
+  $('noToll').addEventListener('change', function () { syncToll('noToll'); });
+  $('abNoToll').addEventListener('change', function () { syncToll('abNoToll'); });
   $('abRadius').addEventListener('change', function () {
     var st = S.abs;
     if (!st) return;
