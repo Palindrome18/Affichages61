@@ -1356,8 +1356,10 @@
       var skipDone = $('skipDone').checked;
       var cands = getPool(true).filter(function (n) { return n.key !== A.key && n.key !== B.key && !(skipDone && S.done.has(n.key)); });
       S.abs = { A: A, B: B, direct: direct, cands: cands, sel: [], info: {}, avail: [], mx: null, gcache: {}, near: onRoute(direct.geom, cands, abRadiusKm()) };
+      if (tollOn() && S.valOk !== false && direct.eng === 'val') abPreview(S.abs);
       return abRefresh(true);
     }).catch(function (e) {
+      if (S.abs && S.abs.pending) { S.abs.pending = false; try { renderAB(false); } catch (e2) { /* ignoré */ } }
       if (e && e.soft) abNote(e.message, 'err');
       else abNote('Erreur : ' + esc(e.message) + ' (serveur de routage indisponible ou requête refusée).', 'err');
     }).then(function () {
@@ -1368,8 +1370,32 @@
 
   // Valhalla : temps point → mairies et mairies → point, obtenus avec le service d'itinéraire (le service de matrice renvoie des valeurs vides avec l'option péages).
   // Une requête « P, c1, P, c2, P, … » donne, tronçon par tronçon, les allers et retours de 4 mairies (limite du serveur public : 10 lieux par itinéraire).
-  function valAbFetch(mx, nodesArr) {
+  // ends = {A, B} : pour les extrémités on ne récupère que A → c et c → B (seuls temps utiles), 3 mairies par requête au lieu de 2 requêtes de 4
+  function valAbFetch(mx, nodesArr, ends) {
     var U = mx.nodes, CH = Math.max(1, Math.floor((valLim() - 1) / 2)), tasks = [];
+    var chain = !!(ends && ends.A.key !== ends.B.key && nodesArr.indexOf(ends.A) >= 0 && nodesArr.indexOf(ends.B) >= 0 && valLim() >= 6);
+    if (chain) {
+      var ia = mx.idx.get(ends.A.key), ib = mx.idx.get(ends.B.key), CH3 = Math.max(1, Math.floor(valLim() / 3)), rest = [], r;
+      U.forEach(function (n, k) { if (k !== ia && k !== ib) rest.push(k); });
+      for (r = 0; r < rest.length; r += CH3) (function (ch) {
+        tasks.push(function () {
+          var locs = [vloc(ends.A)];
+          ch.forEach(function (k, a) { if (a) locs.push(vloc(ends.A)); locs.push(vloc(U[k])); locs.push(vloc(ends.B)); });
+          return valFetch('route', { locations: locs, costing: 'auto', costing_options: VCO, directions_options: { units: 'kilometers', directions_type: 'none' } }).then(function (j) {
+            var legs = j && j.trip && j.trip.legs;
+            if (!legs || legs.length !== ch.length * 3 - 1) throw new Error('réponse incomplète');
+            ch.forEach(function (k, a) {
+              var go = legs[3 * a].summary, back = legs[3 * a + 1].summary;
+              if (!go || go.time == null || !back || back.time == null) throw new Error('réponse sans durées');
+              mx.M[ia][k] = go && go.time != null ? go.time * TIME_COEF : null; mx.D[ia][k] = go && go.length != null ? go.length * 1000 : null;
+              mx.M[k][ib] = back && back.time != null ? back.time * TIME_COEF : null; mx.D[k][ib] = back && back.length != null ? back.length * 1000 : null;
+            });
+          });
+        });
+      })(rest.slice(r, r + CH3));
+      nodesArr = nodesArr.filter(function (n) { return n !== ends.A && n !== ends.B; }).concat([]);
+      var doneEnds = [ends.A, ends.B];
+    }
     nodesArr.forEach(function (node) {
       var ni = mx.idx.get(node.key), others = [], i;
       U.forEach(function (n, k) { if (k !== ni) others.push(k); });
@@ -1382,6 +1408,7 @@
             if (!legs || legs.length !== ch.length * 2) throw new Error('réponse incomplète');
             ch.forEach(function (k, a) {
               var go = legs[2 * a].summary, back = legs[2 * a + 1].summary;
+              if (!go || go.time == null || !back || back.time == null) throw new Error('réponse sans durées');
               mx.M[ni][k] = go && go.time != null ? go.time * TIME_COEF : null; mx.D[ni][k] = go && go.length != null ? go.length * 1000 : null;
               mx.M[k][ni] = back && back.time != null ? back.time * TIME_COEF : null; mx.D[k][ni] = back && back.length != null ? back.length * 1000 : null;
             });
@@ -1389,14 +1416,15 @@
         });
       })(others.slice(i, i + CH));
     });
-    return valPool(tasks, 3).then(function () { nodesArr.forEach(function (n) { mx.done.add(n.key); }); }, function (e) { return valRetryLimit(e, function () { return valAbFetch(mx, nodesArr); }); });
+    var origNodes = nodesArr;
+    return valPool(tasks, 4).then(function () { origNodes.forEach(function (n) { mx.done.add(n.key); }); if (chain) doneEnds.forEach(function (n) { mx.done.add(n.key); }); }, function (e) { return valRetryLimit(e, function () { return valAbFetch(mx, chain ? origNodes.concat(doneEnds) : origNodes, ends); }); });
   }
   // après un clic : récupère la ligne et la colonne des points ajoutés à l'itinéraire ; en cas d'échec, tout est recalculé avec OSRM
   function abEnsure(st) {
     var mx = st.mx;
     if (!mx.lazy) return Promise.resolve(mx);
     var need = [st.A, st.B].concat(st.sel).filter(function (n) { return mx.idx.has(n.key) && !mx.done.has(n.key); });
-    return valAbFetch(mx, need).then(function () { return mx; }, function (e) {
+    return valAbFetch(mx, need, { A: st.A, B: st.B }).then(function () { return mx; }, function (e) {
       S.valOk = false; tollNote(e.message); st.mx = null;
       return abBuildMatrix(st);
     });
@@ -1416,7 +1444,8 @@
       for (q = 0; q < nn; q++) { M0.push(new Array(nn).fill(null)); D0.push(new Array(nn).fill(null)); }
       var mx0 = { idx: idx0, nodes: nodes, M: M0, D: D0, lazy: true, done: new Set() };
       var seq0 = [st.A, st.B].concat(st.sel);
-      return valAbFetch(mx0, seq0).then(function () {
+      if (st.direct.eng === 'val' && st.A.key !== st.B.key) { mx0.M[idx0.get(st.A.key)][idx0.get(st.B.key)] = st.direct.min * 60; mx0.D[idx0.get(st.A.key)][idx0.get(st.B.key)] = st.direct.km * 1000; }
+      return valAbFetch(mx0, seq0, { A: st.A, B: st.B }).then(function () {
         if (mx0.M[idx0.get(st.A.key)][idx0.get(st.B.key)] == null) throw new Error('durée A → B introuvable');
         st.mx = mx0; return mx0;
       }).catch(function (e) {
@@ -1479,11 +1508,22 @@
       if (tok === S.abGTok) S.abGeo = false;
     });
   }
+  // affichage immédiat du trajet direct pendant que les détours sont calculés (mode « éviter les péages », plus lent)
+  function abPreview(st) {
+    var stopMin = Math.max(0, parseFloat($('stopMin').value) || 0);
+    st.pending = true; st.mx = null; st.sel = [];
+    st.base = { min: st.direct.min, km: st.direct.km };
+    st.totals = { drive: st.direct.min, min: st.direct.min, km: st.direct.km, stopMin: stopMin };
+    st.avail = st.near.slice().sort(function (a, b) { return a.pos - b.pos; }); st.info = {};
+    ST($('abStatus'), 'Calcul des détours…');
+    renderAB(true);
+  }
   function abRefresh(fit) {
     var st = S.abs;
     var ready = st.mx ? abEnsure(st) : abBuildMatrix(st);
     return ready.then(function () {
       var moved = abOptimize(st);
+      st.pending = false;
       abCompute(st); abGeom(); renderAB(fit);
       if (moved && !S.abGeo) ST($('abStatus'), 'Ordre des étapes optimisé automatiquement.');
     });
@@ -1534,7 +1574,7 @@
   }
   function abToggle(key) {
     var st = S.abs;
-    if (!st) return;
+    if (!st || st.pending) return;
     var i = -1;
     st.sel.forEach(function (s, k) { if (s.key === key) i = k; });
     if (i >= 0) st.sel.splice(i, 1);
@@ -1574,8 +1614,8 @@
     st.avail.forEach(function (c) {
       var n = c.n, inf = st.info[n.key];
       nh += '<li>' + esc(n.nom) + (n.deleg ? ' <span class="muted">(déléguée)</span>' : '') + (n.approx ? ' <span class="muted" title="mairie non localisée : centre de la commune">≈</span>' : '') +
-        ' <b>(' + (inf && inf.min != null ? '+' + Math.round(inf.min) + ' min' : 'n/d') + ')</b> <span class="muted">à ' + Math.round(c.d * 1000) + ' m du trajet</span> ' +
-        '<button type="button" class="sm" data-k="' + esc(n.key) + '">Ajouter</button></li>';
+        ' <b>(' + (inf && inf.min != null ? '+' + Math.round(inf.min) + ' min' : (st.pending ? '…' : 'n/d')) + ')</b> <span class="muted">à ' + Math.round(c.d * 1000) + ' m du trajet</span> ' +
+        '<button type="button" class="sm" data-k="' + esc(n.key) + '"' + (st.pending ? ' disabled' : '') + '>Ajouter</button></li>';
     });
     $('abNear').innerHTML = nh || '<li class="muted">Aucune mairie (non faite) à moins de ' + abRadiusLabel() + ' du trajet direct : élargissez le rayon.</li>';
     $('abNearInfo').textContent = '(à moins de ' + abRadiusLabel() + ' : ' + st.near.length + (st.hidden ? ' – seules les ' + (st.near.length - st.hidden) + ' plus proches du trajet sont chiffrées (limite de ' + (st.cap || 100) + ' points' + (st.cap < 100 ? ' avec l\'option péages' : '') + ') : réduisez la distance pour voir les autres' : '') + ')';
@@ -1585,7 +1625,7 @@
   function abPopup(n, selected, inf) {
     var d = document.createElement('div');
     d.innerHTML = '<b>' + esc(n.nom) + '</b>' + (n.deleg ? ' (déléguée)' : '') + '<br>' +
-      (selected ? 'Étape de l\'itinéraire' : (inf && inf.min != null ? 'Détour : +' + Math.round(inf.min) + ' min' : 'Détour : n/d')) + '<br>';
+      (selected ? 'Étape de l\'itinéraire' : (inf && inf.min != null ? 'Détour : +' + Math.round(inf.min) + ' min' : (S.abs && S.abs.pending ? 'Détour : …' : 'Détour : n/d'))) + '<br>';
     var b = document.createElement('button');
     b.type = 'button'; b.className = 'sm'; b.style.marginTop = '6px';
     b.textContent = selected ? 'Retirer de l\'itinéraire' : 'Ajouter à l\'itinéraire';
@@ -1608,7 +1648,7 @@
       L.polyline(line, { color: '#1f6feb', weight: 4, opacity: .85, dashArray: haveGeom ? null : '6 6' }).addTo(S.ablayer);
       st.avail.forEach(function (c) {
         var n = c.n, inf = st.info[n.key];
-        var lab = esc(n.nom) + ' (' + (inf && inf.min != null ? '+' + Math.round(inf.min) + ' min' : 'n/d') + ')';
+        var lab = esc(n.nom) + ' (' + (inf && inf.min != null ? '+' + Math.round(inf.min) + ' min' : (st.pending ? '…' : 'n/d')) + ')';
         var icon = L.divIcon({ className: '', html: '<div style="width:24px;height:24px;display:flex;align-items:center;justify-content:center"><div style="width:12px;height:12px;background:' + (n.approx ? '#fff' : '#d97706') + ';border:2px solid #d97706;border-radius:' + (n.deleg ? '2px' : '50%') + '"></div></div>', iconSize: [24, 24], iconAnchor: [12, 12] });
         var mk = L.marker([n.lat, n.lon], { icon: icon }).bindTooltip(lab, { permanent: true, interactive: true, direction: 'right', offset: [10, 0], className: 'abtip' }).bindPopup(abPopup(n, false, inf)).addTo(S.ablayer);
         // un clic sur l'étiquette ajoute directement la mairie à l'itinéraire
