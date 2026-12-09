@@ -511,7 +511,11 @@
           m.forEach(function (row, a) { row.forEach(function (c, b) { D[bl[0] + a][bl[1] + b] = (c && c.time != null) ? c.time : null; K[bl[0] + a][bl[1] + b] = (c && c.distance != null) ? c.distance * 1000 : null; }); });
         });
       });
-    }, Promise.resolve()).then(function () { S.valBS = BS; return { code: 'Ok', durations: D, distances: K }; }, function (e) {
+    }, Promise.resolve()).then(function () {
+      var empty = 0; for (i = 0; i < n; i++) for (j = 0; j < n; j++) if (i !== j && D[i][j] == null) empty++;
+      if (empty) throw new Error(empty + ' durées vides dans la matrice');
+      S.valBS = BS; return { code: 'Ok', durations: D, distances: K };
+    }, function (e) {
       if (/max locations|Exceeded/i.test(e.message) && BS > 5) return valTable(pts, Math.max(5, Math.floor(BS / 2)));
       throw e;
     });
@@ -540,7 +544,7 @@
     if (want && S.valOk !== false) {
       var pts = parseCoords(coords);
       return (kind === 'route' ? valRoute(pts) : valTable(pts)).then(function (j) { S.valOk = true; j._eng = 'val'; return j; }, function (e) {
-        if (S.valOk !== true) S.valOk = false;   // jamais réussi : on n'insiste pas ; déjà réussi : on réessaiera au prochain calcul
+        if (S.valOk !== true || kind === 'table') S.valOk = false;   // matrice refusée ou jamais réussi : on n'insiste pas ; itinéraire déjà réussi : on réessaiera au prochain calcul
         tollNote(e.message);
         return osrmPlain(kind, coords, q, true);
       });
@@ -1329,21 +1333,24 @@
     });
   }
 
-  // Valhalla : ligne (point → toutes les mairies) et colonne (toutes les mairies → point), par requêtes de 1 × 35 lieux
+  // Valhalla : temps point → mairies et mairies → point, obtenus avec le service d'itinéraire (le service de matrice renvoie des valeurs vides avec l'option péages).
+  // Une requête « P, c1, P, c2, P, … » donne, tronçon par tronçon, les allers et retours de 9 mairies.
   function valAbFetch(mx, node) {
-    var ni = mx.idx.get(node.key), U = mx.nodes, CH = 35, starts = [], i;
-    for (i = 0; i < U.length; i += CH) starts.push(i);
-    function fill(r, rowMode, st0, len) {
-      var m = r && r.sources_to_targets;
-      if (!m || m.length !== (rowMode ? 1 : len)) throw new Error('Valhalla');
-      if (rowMode) m[0].forEach(function (c, b) { mx.M[ni][st0 + b] = (c && c.time != null) ? c.time : null; mx.D[ni][st0 + b] = (c && c.distance != null) ? c.distance * 1000 : null; });
-      else m.forEach(function (row, a) { var c = row[0]; mx.M[st0 + a][ni] = (c && c.time != null) ? c.time : null; mx.D[st0 + a][ni] = (c && c.distance != null) ? c.distance * 1000 : null; });
-    }
-    return starts.reduce(function (p, st0, bi) {
+    var ni = mx.idx.get(node.key), U = mx.nodes, CH = 9, others = [], starts = [], i;
+    U.forEach(function (n, k) { if (k !== ni) others.push(k); });
+    for (i = 0; i < others.length; i += CH) starts.push(i);
+    return starts.reduce(function (p, s0, bi) {
       return p.then(function () { return bi ? vsleep(250) : null; }).then(function () {
-        var ch = U.slice(st0, st0 + CH).map(vloc), me = [vloc(node)];
-        return valFetch('sources_to_targets', { sources: me, targets: ch, costing: 'auto', costing_options: VCO }).then(function (r) { fill(r, true, st0, ch.length); return vsleep(250); }).then(function () {
-          return valFetch('sources_to_targets', { sources: ch, targets: me, costing: 'auto', costing_options: VCO }).then(function (r) { fill(r, false, st0, ch.length); });
+        var ch = others.slice(s0, s0 + CH), locs = [vloc(node)];
+        ch.forEach(function (k) { locs.push(vloc(U[k])); locs.push(vloc(node)); });
+        return valFetch('route', { locations: locs, costing: 'auto', costing_options: VCO, directions_options: { units: 'kilometers', directions_type: 'none' } }).then(function (j) {
+          var legs = j && j.trip && j.trip.legs;
+          if (!legs || legs.length !== ch.length * 2) throw new Error('réponse incomplète');
+          ch.forEach(function (k, a) {
+            var go = legs[2 * a].summary, back = legs[2 * a + 1].summary;
+            mx.M[ni][k] = go && go.time != null ? go.time : null; mx.D[ni][k] = go && go.length != null ? go.length * 1000 : null;
+            mx.M[k][ni] = back && back.time != null ? back.time : null; mx.D[k][ni] = back && back.length != null ? back.length * 1000 : null;
+          });
         });
       });
     }, Promise.resolve()).then(function () { mx.done.add(node.key); });
@@ -1362,7 +1369,7 @@
   function abBuildMatrix(st) {
     var seen = new Set([st.A.key, st.B.key]), nodes = [st.A, st.B];
     st.sel.forEach(function (n) { if (!seen.has(n.key)) { seen.add(n.key); nodes.push(n); } });
-    var room = Math.max(0, (tollOn() && S.valOk !== false ? 70 : 100) - nodes.length);
+    var room = Math.max(0, (tollOn() && S.valOk !== false ? 50 : 100) - nodes.length);
     var extra = st.near.filter(function (c) { return !seen.has(c.n.key); }).sort(function (a, b) { return a.d - b.d; });
     st.hidden = Math.max(0, extra.length - room);
     extra.slice(0, room).forEach(function (c) { seen.add(c.n.key); nodes.push(c.n); });
@@ -1373,6 +1380,7 @@
       var mx0 = { idx: idx0, nodes: nodes, M: M0, D: D0, lazy: true, done: new Set() };
       var seq0 = [st.A, st.B].concat(st.sel);
       return seq0.reduce(function (p, x) { return p.then(function () { return valAbFetch(mx0, x); }); }, Promise.resolve()).then(function () {
+        if (mx0.M[idx0.get(st.A.key)][idx0.get(st.B.key)] == null) throw new Error('durée A → B introuvable');
         st.mx = mx0; return mx0;
       }, function (e) {
         S.valOk = false; tollNote(e.message);
