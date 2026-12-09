@@ -1454,8 +1454,43 @@
     var st = S.abs;
     var ready = st.mx ? abEnsure(st) : abBuildMatrix(st);
     return ready.then(function () {
+      var moved = abOptimize(st);
       abCompute(st); abGeom(); renderAB(fit);
+      if (moved && !S.abGeo) ST($('abStatus'), 'Ordre des étapes optimisé automatiquement.');
     });
+  }
+  // réordonne les étapes ajoutées pour minimiser le temps de route de A à B (ordre exact jusqu'à 8 étapes, sinon amélioration 2-opt)
+  function abOptimize(st) {
+    var mx = st.mx, k = st.sel.length;
+    if (k < 2) return false;
+    var M = mx.M, idx = st.sel.map(function (n) { return mx.idx.get(n.key); }), a = mx.idx.get(st.A.key), b = mx.idx.get(st.B.key);
+    if (idx.some(function (v) { return v == null; })) return false;
+    function d(u, v) { var x = M[u][v]; return x == null ? 1e9 : x; }
+    function cost(o) { var t = d(a, o[0]), i; for (i = 0; i < o.length - 1; i++) t += d(o[i], o[i + 1]); return t + d(o[o.length - 1], b); }
+    var cur = idx.slice(), best = cur.slice(), bc = cost(cur);
+    if (k <= 8) {
+      var used = new Array(k).fill(false), path = [];
+      (function rec(prev, acc) {
+        if (acc >= bc - 1e-9) return;
+        if (path.length === k) { var tot = acc + d(prev, b); if (tot < bc - 1e-9) { bc = tot; best = path.slice(); } return; }
+        for (var i = 0; i < k; i++) if (!used[i]) { used[i] = true; path.push(idx[i]); rec(idx[i], acc + d(prev, idx[i])); path.pop(); used[i] = false; }
+      })(a, 0);
+    } else {
+      var improved = true, guard = 0;
+      while (improved && guard++ < 50) {
+        improved = false;
+        for (var i = 0; i < k - 1; i++) for (var j = i + 1; j < k; j++) {
+          var cand = best.slice(0, i).concat(best.slice(i, j + 1).reverse(), best.slice(j + 1)), c = cost(cand);
+          if (c < bc - 1e-9) { best = cand; bc = c; improved = true; }
+        }
+      }
+    }
+    var changed = best.some(function (v, i) { return v !== idx[i]; });
+    if (changed) {
+      var byIdx = new Map(); st.sel.forEach(function (n) { byIdx.set(mx.idx.get(n.key), n); });
+      st.sel = best.map(function (v) { return byIdx.get(v); });
+    }
+    return changed;
   }
   function abQueue() {
     clearTimeout(S.abT);
