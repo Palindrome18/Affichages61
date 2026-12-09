@@ -445,7 +445,8 @@
   function tollOn() { return !!($('noToll') && $('noToll').checked); }
   var VAL = 'https://valhalla1.openstreetmap.de/';
   var VCO = { auto: { use_tolls: 0 } };
-  function valFetch(path, obj) {
+  function valFetch(path, obj, tries) {
+    tries = tries || 0;
     var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 30000);
     return fetch(VAL + path + '?json=' + encodeURIComponent(JSON.stringify(obj)), { signal: ctl.signal }).then(function (r) {
       clearTimeout(t);
@@ -453,12 +454,18 @@
       return r.text().then(function (tx) {
         var m = tx;
         try { var j = JSON.parse(tx); m = (j.error || '') + (j.error_code ? ' [' + j.error_code + ']' : ''); } catch (e) { /* texte brut */ }
-        throw new Error('HTTP ' + r.status + (m ? ' – ' + String(m).slice(0, 110) : ''));
+        var er = new Error('HTTP ' + r.status + (m ? ' – ' + String(m).slice(0, 110) : '')); er.status = r.status; throw er;
       });
+    }).catch(function (e) {
+      clearTimeout(t);
+      // limite de débit (429), erreur serveur (5xx) ou coupure réseau : une seconde tentative après une courte pause
+      var transient = !e.status || e.status === 429 || e.status >= 500;
+      if (tries < 1 && transient) return new Promise(function (r) { setTimeout(r, 1500); }).then(function () { return valFetch(path, obj, tries + 1); });
+      throw e;
     });
   }
   // rayon d'accrochage à la route : une mairie un peu à l'écart des routes ne doit pas faire échouer le calcul
-  function vloc(p) { return { lat: p.lat, lon: p.lon, radius: 200 }; }
+  function vloc(p) { return { lat: Math.round(p.lat * 1e5) / 1e5, lon: Math.round(p.lon * 1e5) / 1e5, radius: 100 }; }
   function polyDecode6(str) {
     var i = 0, lat = 0, lon = 0, out = [];
     while (i < str.length) {
@@ -490,11 +497,11 @@
   }
   // matrice Valhalla par blocs de 40 × 40, au format OSRM (secondes, mètres)
   function valTable(pts) {
-    var n = pts.length, BS = 25, D = [], K = [], i, j, blocks = [];
+    var n = pts.length, BS = 35, D = [], K = [], i, j, blocks = [];
     for (i = 0; i < n; i++) { D.push(new Array(n).fill(null)); K.push(new Array(n).fill(null)); }
     for (i = 0; i < n; i += BS) for (j = 0; j < n; j += BS) blocks.push([i, j]);
-    return blocks.reduce(function (p, bl) {
-      return p.then(function () {
+    return blocks.reduce(function (p, bl, bi) {
+      return p.then(function () { return bi ? new Promise(function (r) { setTimeout(r, 250); }) : null; }).then(function () {
         var s = pts.slice(bl[0], bl[0] + BS).map(vloc), t = pts.slice(bl[1], bl[1] + BS).map(vloc);
         return valFetch('sources_to_targets', { sources: s, targets: t, costing: 'auto', costing_options: VCO }).then(function (r) {
           var m = r && r.sources_to_targets;
@@ -508,6 +515,7 @@
     function run(t) {
       return fetchJson('https://router.project-osrm.org/' + kind + '/v1/driving/' + coords + '?' + q + (t ? '&exclude=toll' : ''), 25000).then(function (j) {
         if (j.code !== 'Ok') throw new Error(j.code || 'OSRM');
+        j._eng = 'osrm';
         return j;
       });
     }
@@ -526,7 +534,7 @@
     var want = tollOn() && !plain;
     if (want && S.valOk !== false) {
       var pts = parseCoords(coords);
-      return (kind === 'route' ? valRoute(pts) : valTable(pts)).then(function (j) { S.valOk = true; return j; }, function (e) {
+      return (kind === 'route' ? valRoute(pts) : valTable(pts)).then(function (j) { S.valOk = true; j._eng = 'val'; return j; }, function (e) {
         if (S.valOk !== true) S.valOk = false;   // jamais réussi : on n'insiste pas ; déjà réussi : on réessaiera au prochain calcul
         tollNote(e.message);
         return osrmPlain(kind, coords, q, true);
@@ -538,7 +546,8 @@
     if (S.tollWarned) return;
     S.tollWarned = true;
     var say = S.tab === 'ab' ? abNote : notice;
-    say('Impossible d\'éviter les péages dans le calcul de la page' + (reason ? ' (Valhalla : ' + esc(reason) + ')' : '') + ' : repli sur OSRM, dont les durées et tracés peuvent emprunter des péages. L\'export « Google Maps » évite bien les péages (paramètre avoid=tolls).', 'warn');
+    S.tollMsg = 'Impossible d\'éviter les péages dans le calcul de la page' + (reason ? ' (Valhalla : ' + esc(reason) + ')' : '') + ' : repli sur OSRM, dont les durées et tracés peuvent emprunter des péages. L\'export « Google Maps » évite bien les péages (paramètre avoid=tolls).';
+    say(S.tollMsg, 'warn');
   }
   function osrmTable(nodes, plain) {
     var coords = nodes.map(function (n) { return n.lon.toFixed(5) + ',' + n.lat.toFixed(5); }).join(';');
@@ -1155,7 +1164,7 @@
     return osrmGet('route', coords, 'overview=full&geometries=geojson').then(function (j) {
       if (j.code !== 'Ok') throw new Error(j.code || 'OSRM');
       var r = j.routes[0];
-      return { min: r.duration / 60, km: r.distance / 1000, geom: r.geometry.coordinates.map(function (c) { return [c[1], c[0]]; }) };
+      return { min: r.duration / 60, km: r.distance / 1000, eng: j._eng, geom: r.geometry.coordinates.map(function (c) { return [c[1], c[0]]; }) };
     });
   }
   // points dont la distance au tracé est <= tolKm, avec position le long du tracé (km) et distance (km), triés dans l'ordre de passage
@@ -1286,7 +1295,7 @@
   function runAB() {
     if (S.abBusy) { S.abPending = true; return; }
     abNote('');
-    S.abBusy = true; S.tollWarned = false; $('abGo').disabled = true; ST($('abStatus'), 'Recherche des adresses…');
+    S.abBusy = true; S.tollWarned = false; S.tollMsg = null; $('abGo').disabled = true; ST($('abStatus'), 'Recherche des adresses…');
     var A, B, info = [];
     Promise.all([resolveEnd($('abFrom').value, 'A'), resolveEnd($('abTo').value, 'B')]).then(function (r) {
       A = r[0].node; B = r[1].node; info = r[0].msgs.concat(r[1].msgs);
@@ -1319,11 +1328,19 @@
   function abBuildMatrix(st) {
     var seen = new Set([st.A.key, st.B.key]), nodes = [st.A, st.B];
     st.sel.forEach(function (n) { if (!seen.has(n.key)) { seen.add(n.key); nodes.push(n); } });
-    var room = Math.max(0, 100 - nodes.length);
+    var room = Math.max(0, (tollOn() && S.valOk !== false ? 70 : 100) - nodes.length);
     var extra = st.near.filter(function (c) { return !seen.has(c.n.key); }).sort(function (a, b) { return a.d - b.d; });
     st.hidden = Math.max(0, extra.length - room);
     extra.slice(0, room).forEach(function (c) { seen.add(c.n.key); nodes.push(c.n); });
     return osrmTable(nodes).then(function (j) {
+      // le trajet direct et la matrice doivent venir du même moteur de calcul, sinon les durées sont incohérentes
+      if (tollOn() && st.direct.eng === 'val' && j._eng !== 'val') {
+        S.valOk = false;
+        return osrmDirect(st.A, st.B).then(function (d) {
+          st.direct = d; st.near = onRoute(d.geom, st.cands, abRadiusKm());
+          return abBuildMatrix(st);
+        });
+      }
       var idx = new Map();
       nodes.forEach(function (n, i) { idx.set(n.key, i); });
       st.mx = { idx: idx, M: j.durations, D: j.distances };
@@ -1348,6 +1365,8 @@
       }
       info[c.n.key] = { min: isFinite(best) ? Math.max(0, best / 60) : null, pos: bp };
     });
+    var ia = mx.idx.get(st.A.key), ib = mx.idx.get(st.B.key);
+    if (M[ia][ib] != null) st.base = { min: M[ia][ib] / 60, km: Dm[ia][ib] / 1000 };
     st.info = info; st.avail = avail;
     st.totals = { drive: t / 60, min: t / 60 + st.sel.length * stopMin, km: d / 1000, stopMin: stopMin };
   }
@@ -1405,13 +1424,14 @@
   function renderAB(fit) {
     var st = S.abs, T = st.totals, pts = [st.A].concat(st.sel, [st.B]);
     $('abResult').style.display = '';
-    var extra = T.min - st.direct.min;
+    var base = st.base || st.direct, extra = T.min - base.min;
     $('abKpis').innerHTML =
-      '<div class="kpi"><b>' + fmtMin(st.direct.min) + '</b><span>trajet le plus court (' + Math.round(st.direct.km) + ' km)</span></div>' +
+      '<div class="kpi"><b>' + fmtMin(base.min) + '</b><span>trajet le plus court (' + Math.round(base.km) + ' km)</span></div>' +
       '<div class="kpi"><b>' + fmtMin(T.min) + '</b><span>avec vos étapes (route ' + fmtMin(T.drive) + ' + pose ' + st.sel.length + ' × ' + T.stopMin + ' min) – ' + Math.round(T.km) + ' km</span></div>' +
       '<div class="kpi"><b>' + (extra >= 0 ? '+' : '') + Math.round(extra) + ' min</b><span>par rapport au trajet direct</span></div>' +
       '<div class="kpi"><b>' + st.sel.length + '</b><span>mairie(s) ajoutée(s) par clic</span></div>';
 
+    if (tollOn() && S.tollMsg) abNote(S.tollMsg, 'warn');
     exportControl($('abExports'), $('abExportNote'), pts, 'trajet-orne', st.sel.length ? st.sel[0] : st.B);
 
     var html = '';
@@ -1494,7 +1514,7 @@
   function syncToll(src) {
     var on = $(src).checked;
     $('noToll').checked = on; $('abNoToll').checked = on;
-    S.tollWarned = false;
+    S.tollWarned = false; S.tollMsg = null; if (on) S.valOk = undefined;
     if (S.abs) abNote('Option « éviter les péages » modifiée : cliquez sur « Calculer le trajet » pour recalculer (vos étapes ajoutées seront réinitialisées).', 'warn');
   }
   $('noToll').addEventListener('change', function () { syncToll('noToll'); });
