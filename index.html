@@ -483,7 +483,7 @@
   // itinéraire Valhalla, découpé par paquets de 20 points (limite habituelle du serveur) ; réponse au format OSRM
   function valRoute(pts) {
     var windows = [], i = 0;
-    while (i < pts.length - 1) { var j = Math.min(i + 19, pts.length - 1); windows.push(pts.slice(i, j + 1)); i = j; }
+    while (i < pts.length - 1) { var j = Math.min(i + valLim() - 1, pts.length - 1); windows.push(pts.slice(i, j + 1)); i = j; }
     var dur = 0, km = 0, coords = [];
     return windows.reduce(function (p, w) {
       return p.then(function () {
@@ -493,7 +493,14 @@
           j.trip.legs.forEach(function (l) { coords = coords.concat(polyDecode6(l.shape)); });
         });
       });
-    }, Promise.resolve()).then(function () { return { code: 'Ok', routes: [{ duration: dur, distance: km * 1000, geometry: { coordinates: coords } }] }; });
+    }, Promise.resolve()).then(function () { return { code: 'Ok', routes: [{ duration: dur, distance: km * 1000, geometry: { coordinates: coords } }] }; }, function (e) { return valRetryLimit(e, function () { return valRoute(pts); }); });
+  }
+  function valLim() { return S.valMaxLoc || 10; }
+  // si le serveur annonce une limite plus basse, on la mémorise et on recommence avec des paquets plus petits
+  function valRetryLimit(e, again) {
+    var m = /max locations: (\d+)/i.exec(e && e.message || '');
+    if (m && parseInt(m[1], 10) >= 2 && parseInt(m[1], 10) < valLim()) { S.valMaxLoc = parseInt(m[1], 10); return again(); }
+    throw e;
   }
   function vsleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   // matrice Valhalla par blocs carrés (35 × 35 au départ ; réduits automatiquement si le serveur refuse : limite sur le nombre de lieux ou de paires), au format OSRM
@@ -1334,9 +1341,9 @@
   }
 
   // Valhalla : temps point → mairies et mairies → point, obtenus avec le service d'itinéraire (le service de matrice renvoie des valeurs vides avec l'option péages).
-  // Une requête « P, c1, P, c2, P, … » donne, tronçon par tronçon, les allers et retours de 9 mairies.
+  // Une requête « P, c1, P, c2, P, … » donne, tronçon par tronçon, les allers et retours de 4 mairies (limite du serveur public : 10 lieux par itinéraire).
   function valAbFetch(mx, node) {
-    var ni = mx.idx.get(node.key), U = mx.nodes, CH = 9, others = [], starts = [], i;
+    var ni = mx.idx.get(node.key), U = mx.nodes, CH = Math.max(1, Math.floor((valLim() - 1) / 2)), others = [], starts = [], i;
     U.forEach(function (n, k) { if (k !== ni) others.push(k); });
     for (i = 0; i < others.length; i += CH) starts.push(i);
     return starts.reduce(function (p, s0, bi) {
@@ -1353,7 +1360,7 @@
           });
         });
       });
-    }, Promise.resolve()).then(function () { mx.done.add(node.key); });
+    }, Promise.resolve()).then(function () { mx.done.add(node.key); }, function (e) { return valRetryLimit(e, function () { return valAbFetch(mx, node); }); });
   }
   // après un clic : récupère la ligne et la colonne des points ajoutés à l'itinéraire ; en cas d'échec, tout est recalculé avec OSRM
   function abEnsure(st) {
@@ -1369,7 +1376,8 @@
   function abBuildMatrix(st) {
     var seen = new Set([st.A.key, st.B.key]), nodes = [st.A, st.B];
     st.sel.forEach(function (n) { if (!seen.has(n.key)) { seen.add(n.key); nodes.push(n); } });
-    var room = Math.max(0, (tollOn() && S.valOk !== false ? 50 : 100) - nodes.length);
+    st.cap = tollOn() && S.valOk !== false ? 26 : 100;
+    var room = Math.max(0, st.cap - nodes.length);
     var extra = st.near.filter(function (c) { return !seen.has(c.n.key); }).sort(function (a, b) { return a.d - b.d; });
     st.hidden = Math.max(0, extra.length - room);
     extra.slice(0, room).forEach(function (c) { seen.add(c.n.key); nodes.push(c.n); });
@@ -1506,7 +1514,7 @@
         '<button type="button" class="sm" data-k="' + esc(n.key) + '">Ajouter</button></li>';
     });
     $('abNear').innerHTML = nh || '<li class="muted">Aucune mairie (non faite) à moins de ' + abRadiusLabel() + ' du trajet direct : élargissez le rayon.</li>';
-    $('abNearInfo').textContent = '(à moins de ' + abRadiusLabel() + ' : ' + st.near.length + (st.hidden ? ' – ' + st.hidden + ' non chiffrée(s), limite de 100 points' : '') + ')';
+    $('abNearInfo').textContent = '(à moins de ' + abRadiusLabel() + ' : ' + st.near.length + (st.hidden ? ' – seules les ' + (st.near.length - st.hidden) + ' plus proches du trajet sont chiffrées (limite de ' + (st.cap || 100) + ' points' + (st.cap < 100 ? ' avec l\'option péages' : '') + ') : réduisez la distance pour voir les autres' : '') + ')';
     drawAB(fit);
   }
 
