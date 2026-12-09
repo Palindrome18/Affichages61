@@ -220,6 +220,7 @@
       <ul>
         <li>Communes et coordonnées : API publique geo.api.gouv.fr (chargée à l'ouverture de la page, connexion Internet nécessaire). Le point utilisé est la mairie (API Géo). Pour les anciennes communes, c'est la mairie déléguée trouvée dans OpenStreetMap (Overpass) ; à défaut, le centre de l'ancienne commune (position approximative, marquée ≈ ou symbole creux). Ce n'est pas forcément l'emplacement exact du panneau d'affichage.</li>
         <li>Durées : estimation par distance à vol d'oiseau × coefficient de détour (1,35) ÷ vitesse moyenne. Avec « Affiner », les temps réels viennent du serveur public de démonstration OSRM (sans garantie de disponibilité) ; en cas d'échec, l'estimation est conservée.</li>
+        <li>Les temps de route (OSRM ou Valhalla) sont multipliés par 0,85 : coefficient fixe tiré de 5 comparaisons avec Google Maps (rapports de 0,83 à 0,91, moyenne 0,855). Il ne corrige ni le trafic ni les différences de tracé ; les temps d'arrêt ne sont pas modifiés.</li>
         <li>Le calcul est heuristique (plus proche voisin, puis améliorations 2-opt et insertions) : le résultat est bon, pas forcément optimal.</li>
         <li>Découpage en zones : les communes sont regroupées par proximité, puis chaque groupe est ordonné en boucle depuis sa commune la plus centrale ; des groupes voisins sont fusionnés tant que la boucle tient dans la durée (moins la marge). Le nombre de zones est une bonne approximation, pas un minimum prouvé. Si une ville de départ est saisie, la zone 1 est la meilleure boucle depuis cette ville.</li>
         <li>Les temps des zones sont des estimations (pas d'appel OSRM) : gardez une marge, surtout pour les longues durées. Pour les très longues zones (plus de 100 étapes), l'affinage OSRM n'est pas possible.</li>
@@ -460,7 +461,7 @@
       clearTimeout(t);
       // limite de débit (429), erreur serveur (5xx) ou coupure réseau : une seconde tentative après une courte pause
       var transient = !e.status || e.status === 429 || e.status >= 500;
-      if (tries < 1 && transient) return new Promise(function (r) { setTimeout(r, 1500); }).then(function () { return valFetch(path, obj, tries + 1); });
+      if (tries < 2 && transient) return new Promise(function (r) { setTimeout(r, 1200 * (tries + 1)); }).then(function () { return valFetch(path, obj, tries + 1); });
       throw e;
     });
   }
@@ -501,6 +502,22 @@
     var m = /max locations: (\d+)/i.exec(e && e.message || '');
     if (m && parseInt(m[1], 10) >= 2 && parseInt(m[1], 10) < valLim()) { S.valMaxLoc = parseInt(m[1], 10); return again(); }
     throw e;
+  }
+  // exécute des tâches (fonctions renvoyant une promesse) avec au plus `lim` en parallèle ; la première erreur interrompt
+  function valPool(fns, lim) {
+    return new Promise(function (res, rej) {
+      var i = 0, act = 0, done = 0, fail = false;
+      if (!fns.length) { res(); return; }
+      function next() {
+        while (!fail && act < lim && i < fns.length) {
+          (function (f) {
+            act++;
+            f().then(function () { act--; done++; if (done === fns.length) res(); else next(); }, function (e) { if (!fail) { fail = true; rej(e); } });
+          })(fns[i++]);
+        }
+      }
+      next();
+    });
   }
   function vsleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   // matrice Valhalla par blocs carrés (35 × 35 au départ ; réduits automatiquement si le serveur refuse : limite sur le nombre de lieux ou de paires), au format OSRM
@@ -545,8 +562,17 @@
       return run(false).then(function (j) { tollNote(); return j; });
     });
   }
+  // Les temps de route calculés (OSRM / Valhalla) sont multipliés par TIME_COEF pour se rapprocher de Google Maps
+  // (rapport moyen constaté sur 5 trajets comparés : 0,85). Les temps d'arrêt ne sont pas concernés.
+  var TIME_COEF = 0.85;
+  function scaleTimes(j) {
+    if (j.durations) j.durations = j.durations.map(function (row) { return row.map(function (v) { return v == null ? null : v * TIME_COEF; }); });
+    if (j.routes && j.routes[0] && j.routes[0].duration != null) j.routes[0].duration *= TIME_COEF;
+    return j;
+  }
+  function osrmGet(kind, coords, q, plain) { return osrmGetRaw(kind, coords, q, plain).then(scaleTimes); }
   // plain = true : calcul sans option péages (calibrage de la vitesse)
-  function osrmGet(kind, coords, q, plain) {
+  function osrmGetRaw(kind, coords, q, plain) {
     var want = tollOn() && !plain;
     if (want && S.valOk !== false) {
       var pts = parseCoords(coords);
@@ -627,7 +653,7 @@
     S.calib = S.calib || {};
     function show(m) {
       DETOUR = m.detour;
-      o.info.textContent = 'Calibrage OSRM (' + m.n + ' trajets, ' + (m.local ? 'secteur autour de ' + center.nom : 'tout le département') + ') : vitesse routière moyenne ≈ ' + m.speed.toFixed(0) + ' km/h, détour ×' + m.detour.toFixed(2).replace('.', ',') + '.';
+      o.info.textContent = 'Les temps de route sont ajustés ×' + String(TIME_COEF).replace('.', ',') + ' (comparaison avec Google Maps). Calibrage OSRM (' + m.n + ' trajets, ' + (m.local ? 'secteur autour de ' + center.nom : 'tout le département') + ') : vitesse routière moyenne ≈ ' + m.speed.toFixed(0) + ' km/h, détour ×' + m.detour.toFixed(2).replace('.', ',') + '.';
       return m;
     }
     if (S.calib[key]) return Promise.resolve(show(S.calib[key]));
@@ -1342,32 +1368,35 @@
 
   // Valhalla : temps point → mairies et mairies → point, obtenus avec le service d'itinéraire (le service de matrice renvoie des valeurs vides avec l'option péages).
   // Une requête « P, c1, P, c2, P, … » donne, tronçon par tronçon, les allers et retours de 4 mairies (limite du serveur public : 10 lieux par itinéraire).
-  function valAbFetch(mx, node) {
-    var ni = mx.idx.get(node.key), U = mx.nodes, CH = Math.max(1, Math.floor((valLim() - 1) / 2)), others = [], starts = [], i;
-    U.forEach(function (n, k) { if (k !== ni) others.push(k); });
-    for (i = 0; i < others.length; i += CH) starts.push(i);
-    return starts.reduce(function (p, s0, bi) {
-      return p.then(function () { return bi ? vsleep(250) : null; }).then(function () {
-        var ch = others.slice(s0, s0 + CH), locs = [vloc(node)];
-        ch.forEach(function (k) { locs.push(vloc(U[k])); locs.push(vloc(node)); });
-        return valFetch('route', { locations: locs, costing: 'auto', costing_options: VCO, directions_options: { units: 'kilometers', directions_type: 'none' } }).then(function (j) {
-          var legs = j && j.trip && j.trip.legs;
-          if (!legs || legs.length !== ch.length * 2) throw new Error('réponse incomplète');
-          ch.forEach(function (k, a) {
-            var go = legs[2 * a].summary, back = legs[2 * a + 1].summary;
-            mx.M[ni][k] = go && go.time != null ? go.time : null; mx.D[ni][k] = go && go.length != null ? go.length * 1000 : null;
-            mx.M[k][ni] = back && back.time != null ? back.time : null; mx.D[k][ni] = back && back.length != null ? back.length * 1000 : null;
+  function valAbFetch(mx, nodesArr) {
+    var U = mx.nodes, CH = Math.max(1, Math.floor((valLim() - 1) / 2)), tasks = [];
+    nodesArr.forEach(function (node) {
+      var ni = mx.idx.get(node.key), others = [], i;
+      U.forEach(function (n, k) { if (k !== ni) others.push(k); });
+      for (i = 0; i < others.length; i += CH) (function (ch) {
+        tasks.push(function () {
+          var locs = [vloc(node)];
+          ch.forEach(function (k) { locs.push(vloc(U[k])); locs.push(vloc(node)); });
+          return valFetch('route', { locations: locs, costing: 'auto', costing_options: VCO, directions_options: { units: 'kilometers', directions_type: 'none' } }).then(function (j) {
+            var legs = j && j.trip && j.trip.legs;
+            if (!legs || legs.length !== ch.length * 2) throw new Error('réponse incomplète');
+            ch.forEach(function (k, a) {
+              var go = legs[2 * a].summary, back = legs[2 * a + 1].summary;
+              mx.M[ni][k] = go && go.time != null ? go.time * TIME_COEF : null; mx.D[ni][k] = go && go.length != null ? go.length * 1000 : null;
+              mx.M[k][ni] = back && back.time != null ? back.time * TIME_COEF : null; mx.D[k][ni] = back && back.length != null ? back.length * 1000 : null;
+            });
           });
         });
-      });
-    }, Promise.resolve()).then(function () { mx.done.add(node.key); }, function (e) { return valRetryLimit(e, function () { return valAbFetch(mx, node); }); });
+      })(others.slice(i, i + CH));
+    });
+    return valPool(tasks, 3).then(function () { nodesArr.forEach(function (n) { mx.done.add(n.key); }); }, function (e) { return valRetryLimit(e, function () { return valAbFetch(mx, nodesArr); }); });
   }
   // après un clic : récupère la ligne et la colonne des points ajoutés à l'itinéraire ; en cas d'échec, tout est recalculé avec OSRM
   function abEnsure(st) {
     var mx = st.mx;
     if (!mx.lazy) return Promise.resolve(mx);
     var need = [st.A, st.B].concat(st.sel).filter(function (n) { return mx.idx.has(n.key) && !mx.done.has(n.key); });
-    return need.reduce(function (p, x) { return p.then(function () { return valAbFetch(mx, x); }); }, Promise.resolve()).then(function () { return mx; }, function (e) {
+    return valAbFetch(mx, need).then(function () { return mx; }, function (e) {
       S.valOk = false; tollNote(e.message); st.mx = null;
       return abBuildMatrix(st);
     });
@@ -1387,10 +1416,10 @@
       for (q = 0; q < nn; q++) { M0.push(new Array(nn).fill(null)); D0.push(new Array(nn).fill(null)); }
       var mx0 = { idx: idx0, nodes: nodes, M: M0, D: D0, lazy: true, done: new Set() };
       var seq0 = [st.A, st.B].concat(st.sel);
-      return seq0.reduce(function (p, x) { return p.then(function () { return valAbFetch(mx0, x); }); }, Promise.resolve()).then(function () {
+      return valAbFetch(mx0, seq0).then(function () {
         if (mx0.M[idx0.get(st.A.key)][idx0.get(st.B.key)] == null) throw new Error('durée A → B introuvable');
         st.mx = mx0; return mx0;
-      }, function (e) {
+      }).catch(function (e) {
         S.valOk = false; tollNote(e.message);
         return abBuildMatrix(st);
       });
