@@ -1572,6 +1572,21 @@
       });
     }, 80);
   }
+  // réponse immédiate au clic : listes et carte mises à jour tout de suite, durées recalculées si les temps nécessaires sont déjà connus ;
+  // sinon les chiffres précédents restent affichés une fraction de seconde, le temps que abQueue() les recalcule
+  function abQuick(st) {
+    try {
+      var mx = st.mx;
+      if (mx) {
+        var seq = [st.A].concat(st.sel, [st.B]).map(function (n) { return mx.idx.get(n.key); }), ok = seq.every(function (v) { return v != null; }), t = 0, d = 0, i;
+        for (i = 0; ok && i < seq.length - 1; i++) { var a = mx.M[seq[i]][seq[i + 1]]; if (a == null) ok = false; else { t += a; d += mx.D[seq[i]][seq[i + 1]] || 0; } }
+        if (ok) { var sm = st.totals.stopMin; st.totals = { drive: t / 60, min: t / 60 + st.sel.length * sm, km: d / 1000, stopMin: sm }; }
+      }
+      var keys = new Set(st.sel.map(function (x) { return x.key; }));
+      st.avail = st.near.filter(function (c) { return !keys.has(c.n.key) && (!mx || mx.idx.has(c.n.key)); }).sort(function (a, b) { return a.pos - b.pos; });
+      st.geom = null; renderAB(false);
+    } catch (e) { /* abQueue() refera l'affichage complet */ }
+  }
   function abToggle(key) {
     var st = S.abs;
     if (!st || st.pending) return;
@@ -1585,6 +1600,7 @@
       var inf = st.info[key], pos = inf ? Math.min(inf.pos, st.sel.length) : st.sel.length;
       st.sel.splice(pos, 0, c.n);
     }
+    abQuick(st);
     abQueue();
   }
 
@@ -1650,7 +1666,8 @@
         var n = c.n, inf = st.info[n.key];
         var lab = esc(n.nom) + ' (' + (inf && inf.min != null ? '+' + Math.round(inf.min) + ' min' : (st.pending ? '…' : 'n/d')) + ')';
         var icon = L.divIcon({ className: '', html: '<div style="width:24px;height:24px;display:flex;align-items:center;justify-content:center"><div style="width:12px;height:12px;background:' + (n.approx ? '#fff' : '#d97706') + ';border:2px solid #d97706;border-radius:' + (n.deleg ? '2px' : '50%') + '"></div></div>', iconSize: [24, 24], iconAnchor: [12, 12] });
-        var mk = L.marker([n.lat, n.lon], { icon: icon }).bindTooltip(lab, { permanent: true, interactive: true, direction: 'right', offset: [10, 0], className: 'abtip' }).bindPopup(abPopup(n, false, inf)).addTo(S.ablayer);
+        var mk = L.marker([n.lat, n.lon], { icon: icon }).bindTooltip(lab, { permanent: true, interactive: true, direction: 'right', offset: [10, 0], className: 'abtip' }).addTo(S.ablayer);
+        mk.on('click', function () { abToggle(n.key); });
         // un clic sur l'étiquette ajoute directement la mairie à l'itinéraire
         mk.on('tooltipopen', function (ev) {
           var te = ev.tooltip && ev.tooltip.getElement && ev.tooltip.getElement();
@@ -1665,8 +1682,9 @@
         var bg = i === 0 ? '#1a7f37' : (i === pts.length - 1 ? '#b42318' : '#14213d');
         var label = i === 0 ? 'A' : (i === pts.length - 1 ? 'B' : i);
         var sz = end ? 26 : 22;
-        var m = L.marker([n.lat, n.lon], { icon: L.divIcon({ className: '', html: '<div style="background:' + bg + ';color:#fff;border-radius:' + (n.deleg ? '3px' : '50%') + ';width:' + sz + 'px;height:' + sz + 'px;line-height:' + sz + 'px;text-align:center;font-size:11px;font-weight:700;border:2px solid #fff">' + label + '</div>', iconSize: [26, 26], iconAnchor: [13, 13] }) }).bindTooltip(esc(n.nom)).addTo(S.ablayer);
-        if (!end) m.bindPopup(abPopup(n, true));
+        var m = L.marker([n.lat, n.lon], { icon: L.divIcon({ className: '', html: '<div style="background:' + bg + ';color:#fff;border-radius:' + (n.deleg ? '3px' : '50%') + ';width:' + sz + 'px;height:' + sz + 'px;line-height:' + sz + 'px;text-align:center;font-size:11px;font-weight:700;border:2px solid #fff">' + label + '</div>', iconSize: [26, 26], iconAnchor: [13, 13] }) }).addTo(S.ablayer);
+        if (end) m.bindTooltip(esc(n.nom));
+        if (!end) { m.on('click', function () { abToggle(n.key); }); m.bindTooltip(esc(n.nom) + ' (cliquer pour retirer)'); }
       });
       if (fit) S.abmap.fitBounds(L.latLngBounds(base), { padding: [30, 30] });
       setTimeout(function () { S.abmap.invalidateSize(); }, 100);
