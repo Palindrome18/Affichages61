@@ -1561,14 +1561,27 @@
     }
     return changed;
   }
+  // étiquette « Recalcul de l'itinéraire… » posée sur la carte pendant la mise à jour (sans effet sur le calcul)
+  function abBadge(on) {
+    try {
+      var host = $('abMap'), el = $('abBadge');
+      if (!el) {
+        el = document.createElement('div'); el.id = 'abBadge';
+        el.style.cssText = 'position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:1000;background:#14213d;color:#fff;padding:5px 12px;border-radius:14px;font-size:13px;box-shadow:0 1px 4px rgba(0,0,0,.35);pointer-events:none;display:none';
+        el.textContent = 'Recalcul de l\'itinéraire…'; host.appendChild(el);
+      }
+      el.style.display = on ? 'block' : 'none';
+    } catch (e) { /* non critique */ }
+  }
   function abQueue() {
+    abBadge(true);
     clearTimeout(S.abT);
     S.abT = setTimeout(function () {
       if (S.abRBusy) { S.abRPend = true; return; }
       S.abRBusy = true; ST($('abStatus'), 'Mise à jour…');
       abRefresh(false).catch(function (e) { abNote('Mise à jour impossible (' + esc(e.message) + ').', 'err'); }).then(function () {
         S.abRBusy = false; if (!S.abGeo) ST($('abStatus'), '');
-        if (S.abRPend) { S.abRPend = false; abQueue(); }
+        if (S.abRPend) { S.abRPend = false; abQueue(); } else abBadge(false);
       });
     }, 80);
   }
