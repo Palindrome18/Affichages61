@@ -435,17 +435,66 @@
   }
 
   // ---------- OSRM (temps routiers réels) ----------
-  // « éviter les péages » : OSRM accepte exclude=toll seulement si le serveur a été préparé pour ; sinon (erreur 400) on recalcule sans
+  // « éviter les péages » : OSRM public ne sait pas l'appliquer ; on passe alors par Valhalla (serveur public FOSSGIS, use_tolls = 0).
+  // Si Valhalla est inaccessible, repli sur OSRM (avec exclude=toll si accepté) et avertissement.
   function tollOn() { return !!($('noToll') && $('noToll').checked); }
-  function osrmGet(kind, coords, q) {
+  var VAL = 'https://valhalla1.openstreetmap.de/';
+  var VCO = { auto: { use_tolls: 0 } };
+  function valFetch(path, obj) { return fetchJson(VAL + path + '?json=' + encodeURIComponent(JSON.stringify(obj)), 30000); }
+  function polyDecode6(str) {
+    var i = 0, lat = 0, lon = 0, out = [];
+    while (i < str.length) {
+      var b, s = 0, r = 0;
+      do { b = str.charCodeAt(i++) - 63; r |= (b & 31) << s; s += 5; } while (b >= 32);
+      lat += (r & 1) ? ~(r >> 1) : (r >> 1);
+      s = 0; r = 0;
+      do { b = str.charCodeAt(i++) - 63; r |= (b & 31) << s; s += 5; } while (b >= 32);
+      lon += (r & 1) ? ~(r >> 1) : (r >> 1);
+      out.push([lon / 1e6, lat / 1e6]);
+    }
+    return out;
+  }
+  function parseCoords(coords) { return coords.split(';').map(function (s) { var a = s.split(','); return { lon: parseFloat(a[0]), lat: parseFloat(a[1]) }; }); }
+  // itinéraire Valhalla, découpé par paquets de 20 points (limite habituelle du serveur) ; réponse au format OSRM
+  function valRoute(pts) {
+    var windows = [], i = 0;
+    while (i < pts.length - 1) { var j = Math.min(i + 19, pts.length - 1); windows.push(pts.slice(i, j + 1)); i = j; }
+    var dur = 0, km = 0, coords = [];
+    return windows.reduce(function (p, w) {
+      return p.then(function () {
+        return valFetch('route', { locations: w, costing: 'auto', costing_options: VCO, directions_options: { units: 'kilometers' } }).then(function (j) {
+          if (!j || !j.trip || !j.trip.legs || (j.trip.status !== undefined && j.trip.status !== 0)) throw new Error('Valhalla');
+          dur += j.trip.summary.time; km += j.trip.summary.length;
+          j.trip.legs.forEach(function (l) { coords = coords.concat(polyDecode6(l.shape)); });
+        });
+      });
+    }, Promise.resolve()).then(function () { return { code: 'Ok', routes: [{ duration: dur, distance: km * 1000, geometry: { coordinates: coords } }] }; });
+  }
+  // matrice Valhalla par blocs de 40 × 40, au format OSRM (secondes, mètres)
+  function valTable(pts) {
+    var n = pts.length, BS = 40, D = [], K = [], i, j, blocks = [];
+    for (i = 0; i < n; i++) { D.push(new Array(n).fill(null)); K.push(new Array(n).fill(null)); }
+    for (i = 0; i < n; i += BS) for (j = 0; j < n; j += BS) blocks.push([i, j]);
+    return blocks.reduce(function (p, bl) {
+      return p.then(function () {
+        var s = pts.slice(bl[0], bl[0] + BS), t = pts.slice(bl[1], bl[1] + BS);
+        return valFetch('sources_to_targets', { sources: s, targets: t, costing: 'auto', costing_options: VCO }).then(function (r) {
+          var m = r && r.sources_to_targets;
+          if (!m || m.length !== s.length) throw new Error('Valhalla');
+          m.forEach(function (row, a) { row.forEach(function (c, b) { D[bl[0] + a][bl[1] + b] = (c && c.time != null) ? c.time : null; K[bl[0] + a][bl[1] + b] = (c && c.distance != null) ? c.distance * 1000 : null; }); });
+        });
+      });
+    }, Promise.resolve()).then(function () { return { code: 'Ok', durations: D, distances: K }; });
+  }
+  function osrmPlain(kind, coords, q, wantToll) {
     function run(t) {
       return fetchJson('https://router.project-osrm.org/' + kind + '/v1/driving/' + coords + '?' + q + (t ? '&exclude=toll' : ''), 25000).then(function (j) {
         if (j.code !== 'Ok') throw new Error(j.code || 'OSRM');
         return j;
       });
     }
-    if (!tollOn() || S.tollOk === false) {
-      if (tollOn() && !S.tollWarned) { S.tollWarned = true; tollNote(); }
+    if (!wantToll || S.tollOk === false) {
+      if (wantToll && !S.tollWarned) { S.tollWarned = true; tollNote(); }
       return run(false);
     }
     return run(true).then(function (j) { S.tollOk = true; return j; }, function (e) {
@@ -454,13 +503,26 @@
       return run(false).then(function (j) { S.tollWarned = true; tollNote(); return j; });
     });
   }
+  // plain = true : calcul sans option péages (calibrage de la vitesse)
+  function osrmGet(kind, coords, q, plain) {
+    var want = tollOn() && !plain;
+    if (want && S.valOk !== false) {
+      var pts = parseCoords(coords);
+      return (kind === 'route' ? valRoute(pts) : valTable(pts)).then(function (j) { S.valOk = true; return j; }, function (e) {
+        if (S.valOk === true) throw e;
+        S.valOk = false;
+        return osrmPlain(kind, coords, q, true);
+      });
+    }
+    return osrmPlain(kind, coords, q, want);
+  }
   function tollNote() {
     var say = S.tab === 'ab' ? abNote : notice;
-    say('Le serveur de calcul public (OSRM) ne permet pas d\'éviter les péages : les durées et tracés affichés peuvent en emprunter. L\'export « Google Maps » évite bien les péages (paramètre avoid=tolls).', 'warn');
+    say('Impossible d\'éviter les péages dans le calcul de la page : ni le serveur Valhalla ni OSRM n\'ont pu l\'appliquer. Les durées et tracés affichés peuvent en emprunter. L\'export « Google Maps » évite bien les péages (paramètre avoid=tolls).', 'warn');
   }
-  function osrmTable(nodes) {
+  function osrmTable(nodes, plain) {
     var coords = nodes.map(function (n) { return n.lon.toFixed(5) + ',' + n.lat.toFixed(5); }).join(';');
-    return osrmGet('table', coords, 'annotations=duration,distance');
+    return osrmGet('table', coords, 'annotations=duration,distance', plain);
   }
   function osrmGeometry(nodes) {
     var coords = nodes.map(function (n) { return n.lon.toFixed(5) + ',' + n.lat.toFixed(5); }).join(';');
@@ -494,7 +556,7 @@
       var si = id(s);
       nb.forEach(function (n) { pairs.push([si, id(n)]); });
     });
-    return osrmTable(nodes).then(function (j) {
+    return osrmTable(nodes, true).then(function (j) {
       var dur = 0, dist = 0, h = 0, cnt = 0;
       pairs.forEach(function (p) {
         [[p[0], p[1]], [p[1], p[0]]].forEach(function (q) {
@@ -516,7 +578,7 @@
       DETOUR = 1.35; o.info.textContent = 'Vitesse manuelle : ' + manual + ' km/h × détour 1,35 (non calibré).';
       return Promise.resolve({ speed: manual, detour: 1.35, auto: false });
     }
-    var key = (center ? center.key : 'global') + (tollOn() ? '|nt' : '');
+    var key = center ? center.key : 'global';
     S.calib = S.calib || {};
     function show(m) {
       DETOUR = m.detour;
