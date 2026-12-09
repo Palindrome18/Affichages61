@@ -495,13 +495,15 @@
       });
     }, Promise.resolve()).then(function () { return { code: 'Ok', routes: [{ duration: dur, distance: km * 1000, geometry: { coordinates: coords } }] }; });
   }
-  // matrice Valhalla par blocs de 40 × 40, au format OSRM (secondes, mètres)
-  function valTable(pts) {
-    var n = pts.length, BS = 35, D = [], K = [], i, j, blocks = [];
+  function vsleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  // matrice Valhalla par blocs carrés (35 × 35 au départ ; réduits automatiquement si le serveur refuse : limite sur le nombre de lieux ou de paires), au format OSRM
+  function valTable(pts, BS) {
+    BS = BS || S.valBS || 35;
+    var n = pts.length, D = [], K = [], i, j, blocks = [];
     for (i = 0; i < n; i++) { D.push(new Array(n).fill(null)); K.push(new Array(n).fill(null)); }
     for (i = 0; i < n; i += BS) for (j = 0; j < n; j += BS) blocks.push([i, j]);
     return blocks.reduce(function (p, bl, bi) {
-      return p.then(function () { return bi ? new Promise(function (r) { setTimeout(r, 250); }) : null; }).then(function () {
+      return p.then(function () { return bi ? vsleep(250) : null; }).then(function () {
         var s = pts.slice(bl[0], bl[0] + BS).map(vloc), t = pts.slice(bl[1], bl[1] + BS).map(vloc);
         return valFetch('sources_to_targets', { sources: s, targets: t, costing: 'auto', costing_options: VCO }).then(function (r) {
           var m = r && r.sources_to_targets;
@@ -509,7 +511,10 @@
           m.forEach(function (row, a) { row.forEach(function (c, b) { D[bl[0] + a][bl[1] + b] = (c && c.time != null) ? c.time : null; K[bl[0] + a][bl[1] + b] = (c && c.distance != null) ? c.distance * 1000 : null; }); });
         });
       });
-    }, Promise.resolve()).then(function () { return { code: 'Ok', durations: D, distances: K }; });
+    }, Promise.resolve()).then(function () { S.valBS = BS; return { code: 'Ok', durations: D, distances: K }; }, function (e) {
+      if (/max locations|Exceeded/i.test(e.message) && BS > 5) return valTable(pts, Math.max(5, Math.floor(BS / 2)));
+      throw e;
+    });
   }
   function osrmPlain(kind, coords, q, wantToll) {
     function run(t) {
@@ -1324,6 +1329,35 @@
     });
   }
 
+  // Valhalla : ligne (point → toutes les mairies) et colonne (toutes les mairies → point), par requêtes de 1 × 35 lieux
+  function valAbFetch(mx, node) {
+    var ni = mx.idx.get(node.key), U = mx.nodes, CH = 35, starts = [], i;
+    for (i = 0; i < U.length; i += CH) starts.push(i);
+    function fill(r, rowMode, st0, len) {
+      var m = r && r.sources_to_targets;
+      if (!m || m.length !== (rowMode ? 1 : len)) throw new Error('Valhalla');
+      if (rowMode) m[0].forEach(function (c, b) { mx.M[ni][st0 + b] = (c && c.time != null) ? c.time : null; mx.D[ni][st0 + b] = (c && c.distance != null) ? c.distance * 1000 : null; });
+      else m.forEach(function (row, a) { var c = row[0]; mx.M[st0 + a][ni] = (c && c.time != null) ? c.time : null; mx.D[st0 + a][ni] = (c && c.distance != null) ? c.distance * 1000 : null; });
+    }
+    return starts.reduce(function (p, st0, bi) {
+      return p.then(function () { return bi ? vsleep(250) : null; }).then(function () {
+        var ch = U.slice(st0, st0 + CH).map(vloc), me = [vloc(node)];
+        return valFetch('sources_to_targets', { sources: me, targets: ch, costing: 'auto', costing_options: VCO }).then(function (r) { fill(r, true, st0, ch.length); return vsleep(250); }).then(function () {
+          return valFetch('sources_to_targets', { sources: ch, targets: me, costing: 'auto', costing_options: VCO }).then(function (r) { fill(r, false, st0, ch.length); });
+        });
+      });
+    }, Promise.resolve()).then(function () { mx.done.add(node.key); });
+  }
+  // après un clic : récupère la ligne et la colonne des points ajoutés à l'itinéraire ; en cas d'échec, tout est recalculé avec OSRM
+  function abEnsure(st) {
+    var mx = st.mx;
+    if (!mx.lazy) return Promise.resolve(mx);
+    var need = [st.A, st.B].concat(st.sel).filter(function (n) { return mx.idx.has(n.key) && !mx.done.has(n.key); });
+    return need.reduce(function (p, x) { return p.then(function () { return valAbFetch(mx, x); }); }, Promise.resolve()).then(function () { return mx; }, function (e) {
+      S.valOk = false; tollNote(e.message); st.mx = null;
+      return abBuildMatrix(st);
+    });
+  }
   // matrice des temps entre A, B, les étapes et toutes les mairies proches : un seul appel OSRM, réutilisé à chaque clic
   function abBuildMatrix(st) {
     var seen = new Set([st.A.key, st.B.key]), nodes = [st.A, st.B];
@@ -1332,6 +1366,19 @@
     var extra = st.near.filter(function (c) { return !seen.has(c.n.key); }).sort(function (a, b) { return a.d - b.d; });
     st.hidden = Math.max(0, extra.length - room);
     extra.slice(0, room).forEach(function (c) { seen.add(c.n.key); nodes.push(c.n); });
+    if (tollOn() && S.valOk !== false) {
+      var nn = nodes.length, idx0 = new Map(), M0 = [], D0 = [], q;
+      nodes.forEach(function (n, i) { idx0.set(n.key, i); });
+      for (q = 0; q < nn; q++) { M0.push(new Array(nn).fill(null)); D0.push(new Array(nn).fill(null)); }
+      var mx0 = { idx: idx0, nodes: nodes, M: M0, D: D0, lazy: true, done: new Set() };
+      var seq0 = [st.A, st.B].concat(st.sel);
+      return seq0.reduce(function (p, x) { return p.then(function () { return valAbFetch(mx0, x); }); }, Promise.resolve()).then(function () {
+        st.mx = mx0; return mx0;
+      }, function (e) {
+        S.valOk = false; tollNote(e.message);
+        return abBuildMatrix(st);
+      });
+    }
     return osrmTable(nodes).then(function (j) {
       // le trajet direct et la matrice doivent venir du même moteur de calcul, sinon les durées sont incohérentes
       if (tollOn() && st.direct.eng === 'val' && j._eng !== 'val') {
@@ -1389,7 +1436,7 @@
   }
   function abRefresh(fit) {
     var st = S.abs;
-    var ready = st.mx ? Promise.resolve(st.mx) : abBuildMatrix(st);
+    var ready = st.mx ? abEnsure(st) : abBuildMatrix(st);
     return ready.then(function () {
       abCompute(st); abGeom(); renderAB(fit);
     });
