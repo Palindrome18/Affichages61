@@ -46,6 +46,11 @@
   .tab { border-radius:8px 8px 0 0; padding:9px 16px; font-weight:600; }
   .tab.active { background:var(--acc); border-color:var(--acc); color:#fff; }
   .leaflet-tooltip.abtip { font-size:11px; padding:1px 5px; }
+  .sug { position:absolute; left:0; right:0; z-index:2000; background:#fff; border:1px solid var(--line); border-radius:8px; box-shadow:0 6px 18px rgba(0,0,0,.15); max-height:280px; overflow:auto; margin:0; padding:0; list-style:none; display:none; }
+  .sug li { padding:9px 11px; cursor:pointer; font-size:14px; border-bottom:1px solid #f0f0f0; }
+  .sug li:last-child { border-bottom:0; }
+  .sug li.on, .sug li:hover { background:#eef4ff; }
+  .sug .tag { color:#777; font-size:11px; margin-left:8px; }
   .leaflet-tooltip.abtip.leaflet-interactive { cursor:pointer; }
   .leaflet-tooltip.abtip.leaflet-interactive:hover { background:#fff3d6; border-color:#d97706; }
   .row select { width:auto; }
@@ -59,7 +64,7 @@
 </header>
 
 <main>
-  <nav class="tabs"><button type="button" class="tab active" data-tab="tour">Tournée / zones</button><button type="button" class="tab" data-tab="ab">Trajet A → B</button></nav>
+  <nav class="tabs"><button type="button" class="tab active" data-tab="ab">Trajet A → B</button><button type="button" class="tab" data-tab="tour">Tournée / zones</button></nav>
   <details class="card" id="adv">
     <summary>Paramètres avancés</summary>
     <div class="grid" style="margin-top:12px">
@@ -86,7 +91,7 @@
       <span class="muted" id="progress"></span>
     </div>
   </details>
-  <div id="tabTour" style="display:grid;gap:16px">
+  <div id="tabTour" style="display:none;gap:16px">
   <section class="card">
     <h2>1. Paramètres</h2>
     <div class="grid">
@@ -160,7 +165,7 @@
 
   </div>
 
-  <div id="tabAB" style="display:none;gap:16px;grid-template-columns:1fr">
+  <div id="tabAB" style="display:grid;gap:16px;grid-template-columns:1fr">
   <section class="card">
     <h2>Trajet de A vers B</h2>
     <div class="grid">
@@ -235,7 +240,7 @@
   var LS_KEY = 'orne-affichage-faites';
   var $ = function (id) { return document.getElementById(id); };
 
-  var S = { communes: [], delegues: [], labelMap: new Map(), done: new Set(), route: null, map: null, layer: null, detour: DETOUR };
+  var S = { tab: 'ab', communes: [], delegues: [], labelMap: new Map(), done: new Set(), route: null, map: null, layer: null, detour: DETOUR };
 
   // ---------- utilitaires ----------
   function norm(s) { return String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim(); }
@@ -440,7 +445,20 @@
   function tollOn() { return !!($('noToll') && $('noToll').checked); }
   var VAL = 'https://valhalla1.openstreetmap.de/';
   var VCO = { auto: { use_tolls: 0 } };
-  function valFetch(path, obj) { return fetchJson(VAL + path + '?json=' + encodeURIComponent(JSON.stringify(obj)), 30000); }
+  function valFetch(path, obj) {
+    var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 30000);
+    return fetch(VAL + path + '?json=' + encodeURIComponent(JSON.stringify(obj)), { signal: ctl.signal }).then(function (r) {
+      clearTimeout(t);
+      if (r.ok) return r.json();
+      return r.text().then(function (tx) {
+        var m = tx;
+        try { var j = JSON.parse(tx); m = (j.error || '') + (j.error_code ? ' [' + j.error_code + ']' : ''); } catch (e) { /* texte brut */ }
+        throw new Error('HTTP ' + r.status + (m ? ' – ' + String(m).slice(0, 110) : ''));
+      });
+    });
+  }
+  // rayon d'accrochage à la route : une mairie un peu à l'écart des routes ne doit pas faire échouer le calcul
+  function vloc(p) { return { lat: p.lat, lon: p.lon, radius: 200 }; }
   function polyDecode6(str) {
     var i = 0, lat = 0, lon = 0, out = [];
     while (i < str.length) {
@@ -462,7 +480,7 @@
     var dur = 0, km = 0, coords = [];
     return windows.reduce(function (p, w) {
       return p.then(function () {
-        return valFetch('route', { locations: w, costing: 'auto', costing_options: VCO, directions_options: { units: 'kilometers' } }).then(function (j) {
+        return valFetch('route', { locations: w.map(vloc), costing: 'auto', costing_options: VCO, directions_options: { units: 'kilometers' } }).then(function (j) {
           if (!j || !j.trip || !j.trip.legs || (j.trip.status !== undefined && j.trip.status !== 0)) throw new Error('Valhalla');
           dur += j.trip.summary.time; km += j.trip.summary.length;
           j.trip.legs.forEach(function (l) { coords = coords.concat(polyDecode6(l.shape)); });
@@ -472,12 +490,12 @@
   }
   // matrice Valhalla par blocs de 40 × 40, au format OSRM (secondes, mètres)
   function valTable(pts) {
-    var n = pts.length, BS = 40, D = [], K = [], i, j, blocks = [];
+    var n = pts.length, BS = 25, D = [], K = [], i, j, blocks = [];
     for (i = 0; i < n; i++) { D.push(new Array(n).fill(null)); K.push(new Array(n).fill(null)); }
     for (i = 0; i < n; i += BS) for (j = 0; j < n; j += BS) blocks.push([i, j]);
     return blocks.reduce(function (p, bl) {
       return p.then(function () {
-        var s = pts.slice(bl[0], bl[0] + BS), t = pts.slice(bl[1], bl[1] + BS);
+        var s = pts.slice(bl[0], bl[0] + BS).map(vloc), t = pts.slice(bl[1], bl[1] + BS).map(vloc);
         return valFetch('sources_to_targets', { sources: s, targets: t, costing: 'auto', costing_options: VCO }).then(function (r) {
           var m = r && r.sources_to_targets;
           if (!m || m.length !== s.length) throw new Error('Valhalla');
@@ -494,13 +512,13 @@
       });
     }
     if (!wantToll || S.tollOk === false) {
-      if (wantToll && !S.tollWarned) { S.tollWarned = true; tollNote(); }
+      if (wantToll) tollNote();
       return run(false);
     }
     return run(true).then(function (j) { S.tollOk = true; return j; }, function (e) {
       if (S.tollOk === true || !/HTTP 400|InvalidValue|InvalidQuery/.test(e.message)) throw e;
       S.tollOk = false;
-      return run(false).then(function (j) { S.tollWarned = true; tollNote(); return j; });
+      return run(false).then(function (j) { tollNote(); return j; });
     });
   }
   // plain = true : calcul sans option péages (calibrage de la vitesse)
@@ -509,16 +527,18 @@
     if (want && S.valOk !== false) {
       var pts = parseCoords(coords);
       return (kind === 'route' ? valRoute(pts) : valTable(pts)).then(function (j) { S.valOk = true; return j; }, function (e) {
-        if (S.valOk === true) throw e;
-        S.valOk = false;
+        if (S.valOk !== true) S.valOk = false;   // jamais réussi : on n'insiste pas ; déjà réussi : on réessaiera au prochain calcul
+        tollNote(e.message);
         return osrmPlain(kind, coords, q, true);
       });
     }
     return osrmPlain(kind, coords, q, want);
   }
-  function tollNote() {
+  function tollNote(reason) {
+    if (S.tollWarned) return;
+    S.tollWarned = true;
     var say = S.tab === 'ab' ? abNote : notice;
-    say('Impossible d\'éviter les péages dans le calcul de la page : ni le serveur Valhalla ni OSRM n\'ont pu l\'appliquer. Les durées et tracés affichés peuvent en emprunter. L\'export « Google Maps » évite bien les péages (paramètre avoid=tolls).', 'warn');
+    say('Impossible d\'éviter les péages dans le calcul de la page' + (reason ? ' (Valhalla : ' + esc(reason) + ')' : '') + ' : repli sur OSRM, dont les durées et tracés peuvent emprunter des péages. L\'export « Google Maps » évite bien les péages (paramètre avoid=tolls).', 'warn');
   }
   function osrmTable(nodes, plain) {
     var coords = nodes.map(function (n) { return n.lon.toFixed(5) + ',' + n.lat.toFixed(5); }).join(';');
@@ -1168,14 +1188,89 @@
   function abRadiusKm() { return (parseFloat($('abRadius').value) || 500) / 1000; }
   function abRadiusLabel() { var m = parseFloat($('abRadius').value) || 500; return m >= 1000 ? (m / 1000) + ' km' : m + ' m'; }
 
+  // ---- propositions pendant la saisie : position, communes (locales) et adresses (géocodage IGN, 3 caractères minimum) ----
+  var SUG = { pick: { A: null, B: null } };
+  function initSuggest(which, inputId) {
+    var inp = $(inputId), ul = document.createElement('ul'), items = [], cur = -1, tok = 0, timer = null;
+    ul.className = 'sug'; inp.parentNode.style.position = 'relative'; inp.parentNode.insertBefore(ul, inp.nextSibling);
+    inp.removeAttribute('list'); inp.setAttribute('autocomplete', 'off');
+    function hide() { ul.style.display = 'none'; cur = -1; }
+    function render() {
+      if (!items.length) { hide(); return; }
+      ul.style.top = (inp.offsetTop + inp.offsetHeight + 2) + 'px';
+      ul.innerHTML = items.map(function (it, i) { return '<li data-i="' + i + '"' + (i === cur ? ' class="on"' : '') + '>' + esc(it.label) + (it.tag ? '<span class="tag">' + esc(it.tag) + '</span>' : '') + '</li>'; }).join('');
+      ul.style.display = 'block';
+    }
+    function localItems(q) {
+      var k = norm(q), out = [];
+      if (which === 'A') {
+        if (S.myPos) out.push({ type: 'pos', label: POS_LABEL, tag: 'position obtenue' });
+        else out.push({ type: 'locate', label: 'Utiliser ma position', tag: 'GPS' });
+      }
+      if (k.length >= 2) {
+        var pre = [], inc = [];
+        S.communes.forEach(function (n) { var nk = norm(n.nom); if (nk.indexOf(k) === 0) pre.push(n); else if (nk.indexOf(k) > 0) inc.push(n); });
+        pre.concat(inc).slice(0, 4).forEach(function (n) { out.push({ type: 'commune', label: n.nom, tag: 'commune (mairie)' }); });
+      }
+      return out;
+    }
+    function choose(it) {
+      hide();
+      if (it.type === 'locate') { $('abGeoBtn').click(); return; }
+      if (it.type === 'pos') { inp.value = POS_LABEL; SUG.pick[which] = null; return; }
+      inp.value = it.label;
+      SUG.pick[which] = it.type === 'addr' ? { label: it.label, type: it.kind, node: { key: 'adr:' + which, nom: it.label, lat: it.lat, lon: it.lon, custom: true, deleg: false, approx: false } } : null;
+    }
+    function refresh() {
+      var q = inp.value.trim();
+      if (SUG.pick[which] && norm(SUG.pick[which].label) !== norm(q)) SUG.pick[which] = null;
+      var base = localItems(q); items = base; cur = -1; render();
+      clearTimeout(timer);
+      if (q.length < 3 || norm(q) === norm(POS_LABEL)) return;
+      var my = ++tok;
+      timer = setTimeout(function () {
+        fetchJson('https://data.geopf.fr/geocodage/search?q=' + encodeURIComponent(q) + '&limit=5&lat=48.6&lon=0.1', 8000).then(function (j) {
+          if (my !== tok) return;
+          var add = ((j && j.features) || []).filter(function (f) { return f.geometry && f.properties; }).map(function (f) {
+            var pr = f.properties;
+            return { type: 'addr', label: pr.label, tag: pr.type === 'housenumber' ? 'adresse' : pr.type === 'street' ? 'rue' : pr.type === 'municipality' ? 'commune' : (pr.type || 'lieu'), kind: pr.type, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0] };
+          });
+          items = base.concat(add); cur = -1; render();
+        }, function () { /* hors ligne ou indisponible : on garde les propositions locales */ });
+      }, 300);
+    }
+    inp.addEventListener('input', refresh);
+    inp.addEventListener('focus', function () { if (!inp.disabled) { items = localItems(inp.value.trim()); render(); } });
+    inp.addEventListener('blur', function () { setTimeout(hide, 150); });
+    inp.addEventListener('keydown', function (e) {
+      if (ul.style.display === 'block' && items.length) {
+        if (e.key === 'ArrowDown') { e.preventDefault(); cur = (cur + 1) % items.length; render(); return; }
+        if (e.key === 'ArrowUp') { e.preventDefault(); cur = (cur - 1 + items.length) % items.length; render(); return; }
+        if (e.key === 'Enter' && cur >= 0) { e.preventDefault(); choose(items[cur]); return; }
+        if (e.key === 'Escape') { hide(); return; }
+      }
+      if (e.key === 'Enter') { hide(); if (which === 'B') runAB(); }
+    });
+    // pointerdown + preventDefault : on choisit sans que le champ perde le focus (fonctionne aussi au doigt)
+    ul.addEventListener('pointerdown', function (e) {
+      var li = e.target.closest ? e.target.closest('li') : null;
+      if (!li) return;
+      e.preventDefault(); choose(items[parseInt(li.getAttribute('data-i'), 10)]);
+    });
+  }
   // résout un champ : « Votre position » (GPS), une commune de la liste (→ sa mairie) ou une adresse précise (géocodage IGN)
   var POS_LABEL = 'Votre position';
+  function addrMsg(which, lab, type) {
+    return (which === 'A' ? 'Départ' : 'Arrivée') + ' : ' + esc(lab) + (type && type !== 'housenumber' ? ' (position approximative : ' + esc(type === 'street' ? 'milieu de la rue' : type === 'municipality' ? 'centre de la commune' : type) + ')' : '') + '.';
+  }
   function resolveEnd(txt, which) {
     var t = (txt || '').trim(), k = norm(t), msgs = [];
     if (!k) return Promise.resolve({ node: null, msgs: msgs });
     if ((k === norm(POS_LABEL) || k === 'ma position') && S.myPos) {
       return Promise.resolve({ node: { key: 'pos', nom: POS_LABEL, lat: S.myPos.lat, lon: S.myPos.lon, custom: true, deleg: false, approx: false }, msgs: msgs });
     }
+    var pk = SUG.pick[which];
+    if (pk && norm(pk.label) === k) return Promise.resolve({ node: pk.node, msgs: [addrMsg(which, pk.label, pk.type)] });
     var c = findStart(t);
     if (c) return Promise.resolve({ node: c, msgs: msgs });
     if (k === norm(POS_LABEL) || k === 'ma position') return Promise.resolve({ node: null, msgs: ['Votre position n\'est pas encore connue : cliquez sur « Ma position » (autorisation du navigateur requise).'] });
@@ -1184,14 +1279,14 @@
       var f = j && j.features && j.features[0];
       if (!f || !f.geometry) return { node: null, msgs: ['Adresse introuvable : « ' + esc(t) + ' ». Précisez (numéro, rue, ville) ou choisissez une commune de la liste.'] };
       var pr = f.properties || {}, lab = pr.label || t;
-      msgs.push((which === 'A' ? 'Départ trouvé' : 'Arrivée trouvée') + ' : ' + esc(lab) + (pr.type && pr.type !== 'housenumber' ? ' (position approximative : ' + esc(pr.type === 'street' ? 'milieu de la rue' : pr.type === 'municipality' ? 'centre de la commune' : pr.type) + ')' : '') + '.');
+      msgs.push(addrMsg(which, lab, pr.type));
       return { node: { key: 'adr:' + which, nom: lab, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], custom: true, deleg: false, approx: false }, msgs: msgs, score: pr.score };
     }, function (e) { return { node: null, msgs: ['Recherche d\'adresse indisponible (' + esc(e.message) + '). Choisissez une commune de la liste.'] }; });
   }
   function runAB() {
     if (S.abBusy) { S.abPending = true; return; }
     abNote('');
-    S.abBusy = true; $('abGo').disabled = true; ST($('abStatus'), 'Recherche des adresses…');
+    S.abBusy = true; S.tollWarned = false; $('abGo').disabled = true; ST($('abStatus'), 'Recherche des adresses…');
     var A, B, info = [];
     Promise.all([resolveEnd($('abFrom').value, 'A'), resolveEnd($('abTo').value, 'B')]).then(function (r) {
       A = r[0].node; B = r[1].node; info = r[0].msgs.concat(r[1].msgs);
@@ -1213,7 +1308,7 @@
       return abRefresh(true);
     }).catch(function (e) {
       if (e && e.soft) abNote(e.message, 'err');
-      else abNote('Erreur : ' + esc(e.message) + ' (le serveur de routage OSRM est peut-être indisponible).', 'err');
+      else abNote('Erreur : ' + esc(e.message) + ' (serveur de routage indisponible ou requête refusée).', 'err');
     }).then(function () {
       S.abBusy = false; $('abGo').disabled = false; if (!S.abGeo) ST($('abStatus'), '');
       if (S.abPending) { S.abPending = false; runAB(); }
@@ -1395,6 +1490,7 @@
   $('go').addEventListener('click', run);
   $('zonesBtn').addEventListener('click', runZones);
   $('abGo').addEventListener('click', runAB);
+  initSuggest('A', 'abFrom'); initSuggest('B', 'abTo');
   function syncToll(src) {
     var on = $(src).checked;
     $('noToll').checked = on; $('abNoToll').checked = on;
