@@ -290,7 +290,11 @@
           buildList(); updateProgress();
           var base = S.communes.length + ' communes actuelles, ' + S.delegues.length + ' anciennes communes déléguées → ' + getPool(true).length + ' points d\'affichage (mairies).';
           ST($('status'), base + ' Localisation des mairies déléguées…');
-          S.mairiesP = upgradeDelegMairies().then(function () { mairieStatus(base); }, function (e) { S.mairiesErr = e.message; mairieStatus(base); });
+          // OpenStreetMap (mairie exacte) et géocodeur IGN (lieu-dit de l'ancienne commune, bien plus proche du bourg que le centre du territoire) en parallèle
+          S.mairiesP = Promise.all([
+            upgradeDelegMairies().catch(function (e) { S.mairiesErr = e.message; }),
+            geoFallbackDeleg().catch(function () { /* repli facultatif */ })
+          ]).then(function () { mairieStatus(base); });
           // calibrage de la vitesse préchargé : le premier calcul n'a plus à l'attendre
           setTimeout(function () { ensureModel(null, { auto: true, speed: '50', info: $('calibInfo'), status: { textContent: '' }, note: function () {} }); }, 50);
         }, function (e) {
@@ -820,7 +824,7 @@
     var html = '';
     pts.forEach(function (n, i) {
       var isBack = loop && i === pts.length - 1 && pts.length > 1;
-      var lbl = isBack ? 'Retour : ' + esc(n.nom) : esc(n.nom) + (n.deleg ? ' <span class="muted">(déléguée)</span>' : '') + (i === 0 ? ' <span class="muted">(départ' + (inclStart ? ' + affichage' : '') + ')</span>' : '');
+      var lbl = isBack ? 'Retour : ' + esc(n.nom) : esc(n.nom) + (n.deleg ? ' <span class="muted">(déléguée)</span>' : '') + (n.approx ? ' <span class="muted" title="mairie non localisée : position approximative">≈</span>' : '') + (n.src ? ' <span class="muted">[' + (/^IGN/.test(n.src) ? '' : 'OSM : ') + esc(n.src) + (n.nSrc > 1 ? ', ' + n.nSrc + ' mairies dans la commune' : '') + ']</span>' : '') + (i === 0 ? ' <span class="muted">(départ' + (inclStart ? ' + affichage' : '') + ')</span>' : '');
       html += '<li>' + lbl + '<a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=' + ll(n) + '">ouvrir</a></li>';
     });
     $('stopsList').innerHTML = html;
@@ -1182,6 +1186,32 @@
     }
     return attempt(0, null);
   }
+  // repli pour les anciennes communes dont la mairie n'est pas (encore) trouvée dans OpenStreetMap : lieu-dit du même nom (géocodeur IGN)
+  function geoFallbackDeleg() {
+    var todo = S.delegues.filter(function (n) { return n.approx && !n.src; }), i = 0, act = 0;
+    return new Promise(function (res) {
+      if (!todo.length) { res(); return; }
+      var left = todo.length;
+      function one(n) {
+        var u = 'https://data.geopf.fr/geocodage/search?q=' + encodeURIComponent(n.nom) + '&index=poi&limit=5&lat=' + n.lat.toFixed(4) + '&lon=' + n.lon.toFixed(4);
+        return fetchJson(u, 8000).then(function (j) {
+          var best = null, bd = Infinity;
+          ((j && j.features) || []).forEach(function (f) {
+            var p = f.properties || {}, nm = p.toponym || p.name || (Array.isArray(p.toponyme) ? p.toponyme[0] : '') || '';
+            if (!f.geometry || !f.geometry.coordinates || norm(nm) !== norm(n.nom)) return;
+            var t = { lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1] }, d = hav(t, n);
+            if (d < 8 && d < bd) { bd = d; best = t; }
+          });
+          // une mairie trouvée dans OpenStreetMap entre-temps reste prioritaire
+          if (best && n.approx && !n.src) { n.lat = best.lat; n.lon = best.lon; n.src = 'IGN : lieu-dit (mairie non trouvée)'; n.nSrc = 1; }
+        }).catch(function () { /* ignoré */ });
+      }
+      function next() {
+        while (act < 6 && i < todo.length) { act++; one(todo[i++]).then(function () { act--; left--; if (!left) res(); else next(); }); }
+      }
+      next();
+    });
+  }
   function upgradeDelegMairies() {
     var todo = S.delegues.filter(function (n) { return n.approx; });
     if (!todo.length) return Promise.resolve(0);
@@ -1192,11 +1222,13 @@
         if (!polys) return;
         var inside = th.filter(function (t) { return inPolys(t.lon, t.lat, polys); });
         if (!inside.length) return;
-        inside.sort(function (a, b) {
-          var sa = /mairie/i.test(a.name) ? 0 : 1, sb = /mairie/i.test(b.name) ? 0 : 1;
-          return sa !== sb ? sa - sb : hav(a, n) - hav(b, n);
-        });
-        n.lat = inside[0].lat; n.lon = inside[0].lon; n.approx = false; count++;
+        // priorité : « mairie » dans le nom (hors ancienne mairie / annexe), puis nom contenant celui de la commune, puis proximité du centre
+        function rk(t) {
+          var m = /mairie|hôtel de ville|hotel de ville/i.test(t.name), bad = /ancienne|ex-|annexe|ancien /i.test(t.name);
+          return (m && !bad ? 0 : (m ? 2 : 1)) * 2 + (norm(t.name).indexOf(norm(n.nom)) >= 0 ? 0 : 1);
+        }
+        inside.sort(function (a, b) { var ra = rk(a), rb = rk(b); return ra !== rb ? ra - rb : hav(a, n) - hav(b, n); });
+        n.lat = inside[0].lat; n.lon = inside[0].lon; n.approx = false; n.src = inside[0].name || '(sans nom)'; n.nSrc = inside.length; count++;
       });
       return count;
     });
@@ -1638,7 +1670,7 @@
     pts.forEach(function (n, i) {
       var end = i === 0 || i === pts.length - 1;
       var tag = i === 0 ? ' <span class="muted">(départ A)</span>' : (i === pts.length - 1 ? ' <span class="muted">(arrivée B)</span>' : '');
-      html += '<li>' + esc(n.nom) + (n.deleg ? ' <span class="muted">(déléguée)</span>' : '') + (n.approx ? ' <span class="muted" title="mairie non localisée : centre de la commune">≈</span>' : '') + tag +
+      html += '<li>' + esc(n.nom) + (n.deleg ? ' <span class="muted">(déléguée)</span>' : '') + (n.approx ? ' <span class="muted" title="mairie non localisée : centre de la commune">≈</span>' : '') + (n.src ? ' <span class="muted">[' + (/^IGN/.test(n.src) ? '' : 'OSM : ') + esc(n.src) + (n.nSrc > 1 ? ', ' + n.nSrc + ' mairies dans la commune' : '') + ']</span>' : '') + tag +
         (end ? '' : ' <button type="button" class="sm" data-k="' + esc(n.key) + '">Retirer</button>') + '</li>';
     });
     $('abStops').innerHTML = html;
