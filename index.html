@@ -722,7 +722,10 @@
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
   function gpx(pts) {
-    var s = '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Tournee Orne" xmlns="http://www.topografix.com/GPX/1/1">\n<rte><name>Tournée Orne</name>\n';
+    var s = '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Tournee Orne" xmlns="http://www.topografix.com/GPX/1/1">\n';
+    // points d'intérêt (importés comme favoris par les applications qui ignorent les itinéraires GPX), puis l'itinéraire lui-même
+    pts.forEach(function (n, i) { s += '<wpt lat="' + n.lat.toFixed(6) + '" lon="' + n.lon.toFixed(6) + '"><name>' + (i + 1) + ' - ' + esc(n.nom) + '</name></wpt>\n'; });
+    s += '<rte><name>Tournée Orne</name>\n';
     pts.forEach(function (n, i) { s += '<rtept lat="' + n.lat.toFixed(6) + '" lon="' + n.lon.toFixed(6) + '"><name>' + (i + 1) + ' - ' + esc(n.nom) + '</name></rtept>\n'; });
     return s + '</rte>\n</gpx>\n';
   }
@@ -1373,7 +1376,7 @@
   // ends = {A, B} : pour les extrémités on ne récupère que A → c et c → B (seuls temps utiles), 3 mairies par requête au lieu de 2 requêtes de 4
   function valAbFetch(mx, nodesArr, ends) {
     var U = mx.nodes, CH = Math.max(1, Math.floor((valLim() - 1) / 2)), tasks = [];
-    var chain = !!(ends && ends.A.key !== ends.B.key && nodesArr.indexOf(ends.A) >= 0 && nodesArr.indexOf(ends.B) >= 0 && valLim() >= 6);
+    var chain = !!(ends && ends.A.key !== ends.B.key && nodesArr.indexOf(ends.A) >= 0 && nodesArr.indexOf(ends.B) >= 0 && valLim() >= 6 && !/[?&]etoile=1/.test(location.search));
     if (chain) {
       var ia = mx.idx.get(ends.A.key), ib = mx.idx.get(ends.B.key), CH3 = Math.max(1, Math.floor(valLim() / 3)), rest = [], r;
       U.forEach(function (n, k) { if (k !== ia && k !== ib) rest.push(k); });
