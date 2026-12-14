@@ -1355,7 +1355,7 @@
     }).then(function (direct) {
       var skipDone = $('skipDone').checked;
       var cands = getPool(true).filter(function (n) { return n.key !== A.key && n.key !== B.key && !(skipDone && S.done.has(n.key)); });
-      S.abs = { A: A, B: B, direct: direct, cands: cands, sel: [], info: {}, avail: [], mx: null, gcache: {}, near: onRoute(direct.geom, cands, abRadiusKm()) };
+      S.abLock = false; S.abs = { A: A, B: B, direct: direct, cands: cands, sel: [], info: {}, avail: [], mx: null, gcache: {}, near: onRoute(direct.geom, cands, abRadiusKm()) };
       if (tollOn() && S.valOk !== false && direct.eng === 'val') abPreview(S.abs);
       return abRefresh(true);
     }).catch(function (e) {
@@ -1568,7 +1568,7 @@
       if (!el) {
         el = document.createElement('div'); el.id = 'abBadge';
         el.style.cssText = 'position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:1000;background:#14213d;color:#fff;padding:5px 12px;border-radius:14px;font-size:13px;box-shadow:0 1px 4px rgba(0,0,0,.35);pointer-events:none;display:none';
-        el.textContent = 'Recalcul de l\'itinéraire…'; host.appendChild(el);
+        el.textContent = 'Recalcul de l\'itinéraire… patientez avant de choisir une nouvelle commune'; host.appendChild(el);
       }
       el.style.display = on ? 'block' : 'none';
     } catch (e) { /* non critique */ }
@@ -1581,7 +1581,7 @@
       S.abRBusy = true; ST($('abStatus'), 'Mise à jour…');
       abRefresh(false).catch(function (e) { abNote('Mise à jour impossible (' + esc(e.message) + ').', 'err'); }).then(function () {
         S.abRBusy = false; if (!S.abGeo) ST($('abStatus'), '');
-        if (S.abRPend) { S.abRPend = false; abQueue(); } else abBadge(false);
+        if (S.abRPend) { S.abRPend = false; abQueue(); } else { S.abLock = false; abBadge(false); }
       });
     }, 80);
   }
@@ -1602,14 +1602,15 @@
   }
   function abToggle(key) {
     var st = S.abs;
-    if (!st || st.pending) return;
+    if (!st || st.pending || S.abLock) return;
+    S.abLock = true;
     var i = -1;
     st.sel.forEach(function (s, k) { if (s.key === key) i = k; });
     if (i >= 0) st.sel.splice(i, 1);
     else {
       var c = null;
       st.near.forEach(function (x) { if (x.n.key === key) c = x; });
-      if (!c) return;
+      if (!c) { S.abLock = false; return; }
       var inf = st.info[key], pos = inf ? Math.min(inf.pos, st.sel.length) : st.sel.length;
       st.sel.splice(pos, 0, c.n);
     }
