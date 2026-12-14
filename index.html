@@ -1236,6 +1236,16 @@
 
   // ---------- trajet A -> B : mairies proches du trajet direct, à ajouter par clic ----------
   function abNote(html, cls) { $('abNotice').innerHTML = html ? '<div class="msg ' + (cls || 'warn') + '">' + html + '</div>' : ''; }
+  // diagnostic (adresse terminée par ?diag=1) : compare les durées A → B de Valhalla (péages évités) et d'OSRM (sans cette contrainte), coefficient déjà appliqué
+  function abDiag(A, B, direct) {
+    var el = $('abDiag');
+    if (!el) { el = document.createElement('div'); el.id = 'abDiag'; el.className = 'muted'; el.style.cssText = 'margin:6px 0;font-size:13px'; $('abNotice').parentNode.insertBefore(el, $('abNotice').nextSibling); }
+    var coords = A.lon.toFixed(5) + ',' + A.lat.toFixed(5) + ';' + B.lon.toFixed(5) + ',' + B.lat.toFixed(5);
+    osrmPlain('route', coords, 'overview=false', false).then(function (j) {
+      var r = j.routes[0], om = r.duration * TIME_COEF / 60, ok = r.distance / 1000;
+      el.textContent = 'Diagnostic A → B (×' + TIME_COEF + ') : Valhalla (péages évités) ' + Math.round(direct.min) + ' min, ' + direct.km.toFixed(1) + ' km ; OSRM (sans contrainte) ' + Math.round(om) + ' min, ' + ok.toFixed(1) + ' km ; écart ' + Math.round(direct.min - om) + ' min.';
+    }).catch(function (e) { el.textContent = 'Diagnostic OSRM indisponible (' + e.message + ').'; });
+  }
   function osrmDirect(A, B) {
     var coords = A.lon.toFixed(5) + ',' + A.lat.toFixed(5) + ';' + B.lon.toFixed(5) + ',' + B.lat.toFixed(5);
     return osrmGet('route', coords, 'overview=full&geometries=geojson').then(function (j) {
@@ -1390,6 +1400,7 @@
     }).then(function (direct) {
       var skipDone = $('skipDone').checked;
       var cands = getPool(true).filter(function (n) { return n.key !== A.key && n.key !== B.key && !(skipDone && S.done.has(n.key)); });
+      if (/[?&]diag=1/.test(location.search) && direct.eng === 'val') abDiag(A, B, direct);
       S.abLock = false; S.abs = { A: A, B: B, direct: direct, cands: cands, sel: [], info: {}, avail: [], mx: null, gcache: {}, near: onRoute(direct.geom, cands, abRadiusKm()) };
       if (tollOn() && S.valOk !== false && direct.eng === 'val') abPreview(S.abs);
       return abRefresh(true);
