@@ -221,6 +221,7 @@
         <li>Communes et coordonnées : API publique geo.api.gouv.fr (chargée à l'ouverture de la page, connexion Internet nécessaire). Le point utilisé est la mairie (API Géo). Pour les anciennes communes, c'est la mairie déléguée trouvée dans OpenStreetMap (Overpass) ; à défaut, le centre de l'ancienne commune (position approximative, marquée ≈ ou symbole creux). Ce n'est pas forcément l'emplacement exact du panneau d'affichage.</li>
         <li>Durées : estimation par distance à vol d'oiseau × coefficient de détour (1,35) ÷ vitesse moyenne. Avec « Affiner », les temps réels viennent du serveur public de démonstration OSRM (sans garantie de disponibilité) ; en cas d'échec, l'estimation est conservée.</li>
         <li>Les temps de route (OSRM ou Valhalla) sont multipliés par 0,85 : coefficient fixe tiré de 5 comparaisons avec Google Maps (rapports de 0,83 à 0,91, moyenne 0,855). Il ne corrige ni le trafic ni les différences de tracé ; les temps d'arrêt ne sont pas modifiés.</li>
+        <li>Option « éviter les péages » (onglet Trajet A → B) : si l'itinéraire le plus rapide d'OSRM ne comporte aucun péage, la contrainte ne change rien au trajet et les durées et détours sont calculés avec OSRM (rapide). Sinon, ils sont calculés avec Valhalla, plus lent, dont les détours à plusieurs points sont gonflés de quelques minutes.</li>
         <li>Le calcul est heuristique (plus proche voisin, puis améliorations 2-opt et insertions) : le résultat est bon, pas forcément optimal.</li>
         <li>Découpage en zones : les communes sont regroupées par proximité, puis chaque groupe est ordonné en boucle depuis sa commune la plus centrale ; des groupes voisins sont fusionnés tant que la boucle tient dans la durée (moins la marge). Le nombre de zones est une bonne approximation, pas un minimum prouvé. Si une ville de départ est saisie, la zone 1 est la meilleure boucle depuis cette ville.</li>
         <li>Les temps des zones sont des estimations (pas d'appel OSRM) : gardez une marge, surtout pour les longues durées. Pour les très longues zones (plus de 100 étapes), l'affinage OSRM n'est pas possible.</li>
@@ -1236,6 +1237,24 @@
 
   // ---------- trajet A -> B : mairies proches du trajet direct, à ajouter par clic ----------
   function abNote(html, cls) { $('abNotice').innerHTML = html ? '<div class="msg ' + (cls || 'warn') + '">' + html + '</div>' : ''; }
+  // « éviter les péages » : si l'itinéraire le plus rapide d'OSRM ne comporte aucun péage, la contrainte ne change rien au trajet.
+  // Les durées et détours sont alors calculés avec OSRM (comme sans la case : rapide et cohérent), les trajets de Valhalla à plusieurs points
+  // gonflant les détours de quelques minutes. S'il y a un péage (ou en cas de doute), on garde Valhalla.
+  function abDecide(A, B, direct) {
+    if (!(tollOn() && direct.eng === 'val')) return Promise.resolve(direct);
+    var coords = A.lon.toFixed(5) + ',' + A.lat.toFixed(5) + ';' + B.lon.toFixed(5) + ',' + B.lat.toFixed(5);
+    return osrmPlain('route', coords, 'overview=false&steps=true', false).then(function (j) {
+      var r = j.routes[0], seen = false, toll = false;
+      (r.legs || []).forEach(function (lg) { (lg.steps || []).forEach(function (stp) { (stp.intersections || []).forEach(function (it) {
+        if (it.classes) { seen = true; if (it.classes.indexOf('toll') >= 0) toll = true; }
+      }); }); });
+      var om = r.duration * TIME_COEF / 60, ok = r.distance / 1000;
+      // classes d'OSRM absentes (rien d'exploitable) : on ne bascule que si les deux itinéraires sont presque identiques
+      var close = Math.abs(direct.min - om) <= 0.12 * om && Math.abs(direct.km - ok) <= 0.05 * ok;
+      if (toll || !(seen || close)) return direct;
+      return { min: om, km: ok, eng: 'osrm', hybrid: true, geom: direct.geom };
+    }).catch(function () { return direct; });
+  }
   // diagnostic (adresse terminée par ?diag=1) : compare les durées A → B de Valhalla (péages évités) et d'OSRM (sans cette contrainte), coefficient déjà appliqué
   function abDiag(A, B, direct) {
     var el = $('abDiag');
@@ -1245,6 +1264,18 @@
       var r = j.routes[0], om = r.duration * TIME_COEF / 60, ok = r.distance / 1000;
       el.textContent = 'Diagnostic A → B (×' + TIME_COEF + ') : Valhalla (péages évités) ' + Math.round(direct.min) + ' min, ' + direct.km.toFixed(1) + ' km ; OSRM (sans contrainte) ' + Math.round(om) + ' min, ' + ok.toFixed(1) + ' km ; écart ' + Math.round(direct.min - om) + ' min.';
     }).catch(function (e) { el.textContent = 'Diagnostic OSRM indisponible (' + e.message + ').'; });
+  }
+  // diagnostic avec étapes : somme des trajets de la page / itinéraire unique Valhalla / itinéraire unique OSRM (route seule, pose exclue)
+  function abDiag2(st) {
+    var el = $('abDiag2'), seq = [st.A].concat(st.sel, [st.B]);
+    if (!el) { el = document.createElement('div'); el.id = 'abDiag2'; el.className = 'muted'; el.style.cssText = 'margin:6px 0;font-size:13px'; $('abNotice').parentNode.insertBefore(el, $('abNotice').nextSibling); }
+    if (seq.length > 10) { el.textContent = 'Diagnostic avec étapes : plus de 10 points, non comparé.'; return; }
+    var page = st.totals.drive, coords = seq.map(function (n) { return n.lon.toFixed(5) + ',' + n.lat.toFixed(5); }).join(';'), txt = 'Diagnostic avec ' + st.sel.length + ' étape(s) (×' + TIME_COEF + ', route seule) : somme des trajets de la page ' + Math.round(page) + ' min';
+    var pv = valFetch('route', { locations: seq.map(vloc), costing: 'auto', costing_options: VCO, directions_options: { units: 'kilometers', directions_type: 'none' } }).then(function (j) { return j.trip.summary.time * TIME_COEF / 60; }).catch(function () { return null; });
+    var po = osrmPlain('route', coords, 'overview=false', false).then(function (j) { return j.routes[0].duration * TIME_COEF / 60; }).catch(function () { return null; });
+    Promise.all([pv, po]).then(function (r) {
+      el.textContent = txt + ' ; Valhalla itinéraire unique ' + (r[0] == null ? 'n/d' : Math.round(r[0]) + ' min') + ' ; OSRM itinéraire unique ' + (r[1] == null ? 'n/d' : Math.round(r[1]) + ' min') + '.';
+    });
   }
   function osrmDirect(A, B) {
     var coords = A.lon.toFixed(5) + ',' + A.lat.toFixed(5) + ';' + B.lon.toFixed(5) + ',' + B.lat.toFixed(5);
@@ -1398,9 +1429,12 @@
       var first = (A.approx || B.approx) ? waitMairies(4000) : Promise.resolve();
       return Promise.all([first.then(function () { return osrmDirect(A, B); }), waitMairies(4000)]).then(function (r) { return r[0]; });
     }).then(function (direct) {
+      return abDecide(A, B, direct);
+    }).then(function (direct) {
       var skipDone = $('skipDone').checked;
       var cands = getPool(true).filter(function (n) { return n.key !== A.key && n.key !== B.key && !(skipDone && S.done.has(n.key)); });
       if (/[?&]diag=1/.test(location.search) && direct.eng === 'val') abDiag(A, B, direct);
+      if (/[?&]diag=1/.test(location.search) && direct.hybrid) { var dg = $('abDiag') || (function () { var e = document.createElement('div'); e.id = 'abDiag'; e.className = 'muted'; e.style.cssText = 'margin:6px 0;font-size:13px'; $('abNotice').parentNode.insertBefore(e, $('abNotice').nextSibling); return e; })(); dg.textContent = 'Diagnostic : aucun péage sur l\'itinéraire OSRM → durées et détours calculés avec OSRM (' + Math.round(direct.min) + ' min, ' + direct.km.toFixed(1) + ' km).'; }
       S.abLock = false; S.abs = { A: A, B: B, direct: direct, cands: cands, sel: [], info: {}, avail: [], mx: null, gcache: {}, near: onRoute(direct.geom, cands, abRadiusKm()) };
       if (tollOn() && S.valOk !== false && direct.eng === 'val') abPreview(S.abs);
       return abRefresh(true);
@@ -1479,12 +1513,13 @@
   function abBuildMatrix(st) {
     var seen = new Set([st.A.key, st.B.key]), nodes = [st.A, st.B];
     st.sel.forEach(function (n) { if (!seen.has(n.key)) { seen.add(n.key); nodes.push(n); } });
-    st.cap = tollOn() && S.valOk !== false ? 26 : 100;
+    var useVal = tollOn() && S.valOk !== false && !st.direct.hybrid;
+    st.cap = useVal ? 26 : 100;
     var room = Math.max(0, st.cap - nodes.length);
     var extra = st.near.filter(function (c) { return !seen.has(c.n.key); }).sort(function (a, b) { return a.d - b.d; });
     st.hidden = Math.max(0, extra.length - room);
     extra.slice(0, room).forEach(function (c) { seen.add(c.n.key); nodes.push(c.n); });
-    if (tollOn() && S.valOk !== false) {
+    if (useVal) {
       var nn = nodes.length, idx0 = new Map(), M0 = [], D0 = [], q;
       nodes.forEach(function (n, i) { idx0.set(n.key, i); });
       for (q = 0; q < nn; q++) { M0.push(new Array(nn).fill(null)); D0.push(new Array(nn).fill(null)); }
@@ -1499,7 +1534,7 @@
         return abBuildMatrix(st);
       });
     }
-    return osrmTable(nodes).then(function (j) {
+    return osrmTable(nodes, !!st.direct.hybrid).then(function (j) {
       // le trajet direct et la matrice doivent venir du même moteur de calcul, sinon les durées sont incohérentes
       if (tollOn() && st.direct.eng === 'val' && j._eng !== 'val') {
         S.valOk = false;
@@ -1571,6 +1606,7 @@
       var moved = abOptimize(st);
       st.pending = false;
       abCompute(st); abGeom(); renderAB(fit);
+      if (/[?&]diag=1/.test(location.search) && st.sel.length && tollOn() && S.valOk !== false) abDiag2(st);
       if (moved && !S.abGeo) ST($('abStatus'), 'Ordre des étapes optimisé automatiquement.');
     });
   }
