@@ -240,6 +240,36 @@
   'use strict';
   var DETOUR = 1.35; // remplacé par le calibrage OSRM quand il réussit
   var LS_KEY = 'orne-affichage-faites';
+  // ---------- état de la page conservé dans ce navigateur (retour depuis Maps / Waze sur mobile : la page peut être rechargée) ----------
+  var ST_KEY = 'orne-affichage-etat', ST_MAXAGE = 24 * 3600 * 1000, stTimer = null;
+  function stControls() { return Array.prototype.slice.call(document.querySelectorAll('#tabAB input[id], #tabAB select[id], #tabTour input[id], #tabTour select[id], #adv input[id], #adv select[id]')).filter(function (e) { return e.type !== 'button' && e.type !== 'submit' && e.id.indexOf('Sel') < 0 || e.id === 'abRadius'; }); }
+  function saveState() {
+    try {
+      var o = { v: 1, t: Date.now(), tab: S.tab || 'ab', f: {}, pos: S.myPos || null, pick: SUG.pick, abRan: !!S.abs && !S.abs.pending, sel: S.abs && S.abs.sel ? S.abs.sel.map(function (n) { return n.key; }) : [], tourRan: !!S.route };
+      stControls().forEach(function (e) { o.f[e.id] = e.type === 'checkbox' ? e.checked : e.value; });
+      localStorage.setItem(ST_KEY, JSON.stringify(o));
+    } catch (e) { /* stockage indisponible */ }
+  }
+  function saveSoon() { clearTimeout(stTimer); stTimer = setTimeout(saveState, 400); }
+  function loadState() {
+    try { var o = JSON.parse(localStorage.getItem(ST_KEY) || 'null'); return o && o.v === 1 && Date.now() - o.t < ST_MAXAGE ? o : null; } catch (e) { return null; }
+  }
+  // remet les champs ; renvoie l'état pour relancer ensuite le calcul de l'onglet actif
+  function restoreForm() {
+    var o = loadState();
+    if (!o) return null;
+    try {
+      if (o.pos && typeof o.pos.lat === 'number') S.myPos = o.pos;
+      if (o.pick) SUG.pick = { A: o.pick.A || null, B: o.pick.B || null };
+      stControls().forEach(function (e) {
+        if (!(e.id in o.f)) return;
+        if (e.type === 'checkbox') e.checked = !!o.f[e.id]; else e.value = o.f[e.id];
+        try { e.dispatchEvent(new Event('change', { bubbles: true })); } catch (x) { /* ignoré */ }
+      });
+      if (o.tab === 'tour') { var tb = document.querySelector('.tab[data-tab="tour"]'); if (tb) tb.click(); }
+    } catch (e) { /* état illisible : ignoré */ }
+    return o;
+  }
   var $ = function (id) { return document.getElementById(id); };
 
   var S = { tab: 'ab', communes: [], delegues: [], labelMap: new Map(), done: new Set(), route: null, map: null, layer: null, detour: DETOUR };
@@ -287,7 +317,10 @@
         ST($('status'), S.communes.length + ' communes chargées ; chargement des anciennes communes…'); ST($('abStatus'), '');
         $('start').disabled = false; $('abFrom').disabled = false; $('abTo').disabled = false; $('abGo').disabled = false; $('go').disabled = false; $('zonesBtn').disabled = false; $('geoBtn').disabled = false; $('abGeoBtn').disabled = false;
         updateProgress();
+        var saved = restoreForm();
+        if (saved && saved.tab !== 'tour' && saved.abRan) { S.restoreSel = saved.sel || []; setTimeout(runAB, 0); }
         return loadDelegues().then(function () {
+          if (saved && saved.tab === 'tour' && saved.tourRan) setTimeout(function () { try { run(); } catch (e) { /* ignoré */ } }, 0);
           buildList(); updateProgress();
           var base = S.communes.length + ' communes actuelles, ' + S.delegues.length + ' anciennes communes déléguées → ' + getPool(true).length + ' points d\'affichage (mairies).';
           ST($('status'), base + ' Localisation des mairies déléguées…');
@@ -780,8 +813,8 @@
     var id = box.id;
     box.innerHTML = '<button type="button" class="primary" id="' + id + 'Btn">Ouvrir dans</button>' +
       '<select id="' + id + 'Sel" aria-label="Application de destination">' +
-      '<option value="gmaps">Google Maps (départ = 1re commune)</option><option value="gmapshere">Google Maps – départ depuis ma position</option><option value="waze">Waze (1re étape)</option>' +
-      '<option value="gpx">GPX (OsmAnd, Organic Maps, Garmin…)</option><option value="csv">Fichier CSV</option><option value="copy">Copier la liste</option></select>' +
+      '<option value="gmaps">Google Maps (départ = 1re commune)</option><option value="gmapshere">Google Maps – départ depuis ma position</option><option value="gpx">CoMaps ou équivalent (fichier GPX)</option>' +
+      '<option value="waze">Waze (1re étape)</option><option value="csv">Fichier CSV</option><option value="copy">Copier la liste</option></select>' +
       '<div id="' + id + 'Parts" style="width:100%"></div>';
     // sur téléphone / tablette, « depuis ma position » est présélectionné
     try { if (window.matchMedia && window.matchMedia('(pointer:coarse)').matches) $(id + 'Sel').value = 'gmapshere'; else $(id + 'Sel').value = 'gmaps'; } catch (e) { $(id + 'Sel').value = 'gmaps'; }
@@ -813,6 +846,7 @@
   function render(start, route, loop, inclStart, info, geom) {
     var pts = pointsOf(start, route, loop);
     S.route = { start: start, route: route, pts: pts, loop: loop, inclStart: inclStart };
+    saveSoon();
     $('resultCard').style.display = '';
     var nCom = route.length + (inclStart ? 1 : 0);
     $('kpis').innerHTML =
@@ -1249,8 +1283,10 @@
         if (it.classes) { seen = true; if (it.classes.indexOf('toll') >= 0) toll = true; }
       }); }); });
       var om = r.duration * TIME_COEF / 60, ok = r.distance / 1000;
-      // classes d'OSRM absentes (rien d'exploitable) : on ne bascule que si les deux itinéraires sont presque identiques
-      var close = Math.abs(direct.min - om) <= 0.12 * om && Math.abs(direct.km - ok) <= 0.05 * ok;
+      // classes d'OSRM absentes (rien d'exploitable) : on ne bascule que si les deux itinéraires sont le même chemin (distances proches) ;
+      // l'écart de durée seul n'indique pas un péage : Valhalla compte plus lentement le même chemin
+      var close = Math.abs(direct.km - ok) <= 0.06 * ok + 0.3;
+      S.decide = { seen: seen, toll: toll, close: close, om: om, ok: ok };
       if (toll || !(seen || close)) return direct;
       return { min: om, km: ok, eng: 'osrm', hybrid: true, geom: direct.geom };
     }).catch(function () { return direct; });
@@ -1261,8 +1297,8 @@
     if (!el) { el = document.createElement('div'); el.id = 'abDiag'; el.className = 'muted'; el.style.cssText = 'margin:6px 0;font-size:13px'; $('abNotice').parentNode.insertBefore(el, $('abNotice').nextSibling); }
     var coords = A.lon.toFixed(5) + ',' + A.lat.toFixed(5) + ';' + B.lon.toFixed(5) + ',' + B.lat.toFixed(5);
     osrmPlain('route', coords, 'overview=false', false).then(function (j) {
-      var r = j.routes[0], om = r.duration * TIME_COEF / 60, ok = r.distance / 1000;
-      el.textContent = 'Diagnostic A → B (×' + TIME_COEF + ') : Valhalla (péages évités) ' + Math.round(direct.min) + ' min, ' + direct.km.toFixed(1) + ' km ; OSRM (sans contrainte) ' + Math.round(om) + ' min, ' + ok.toFixed(1) + ' km ; écart ' + Math.round(direct.min - om) + ' min.';
+      var r = j.routes[0], om = r.duration * TIME_COEF / 60, ok = r.distance / 1000, dc = S.decide;
+      el.textContent = 'Diagnostic A → B (×' + TIME_COEF + ') : Valhalla (péages évités) ' + Math.round(direct.min) + ' min, ' + direct.km.toFixed(1) + ' km ; OSRM (sans contrainte) ' + Math.round(om) + ' min, ' + ok.toFixed(1) + ' km ; écart ' + Math.round(direct.min - om) + ' min' + (dc ? ' (classes OSRM ' + (dc.seen ? 'fournies, péage ' + (dc.toll ? 'oui' : 'non') : 'absentes') + ' ; même chemin : ' + (dc.close ? 'oui' : 'non') + ')' : '') + '.';
     }).catch(function (e) { el.textContent = 'Diagnostic OSRM indisponible (' + e.message + ').'; });
   }
   // diagnostic avec étapes : somme des trajets de la page / itinéraire unique Valhalla / itinéraire unique OSRM (route seule, pose exclue)
@@ -1435,8 +1471,11 @@
       var cands = getPool(true).filter(function (n) { return n.key !== A.key && n.key !== B.key && !(skipDone && S.done.has(n.key)); });
       if (/[?&]diag=1/.test(location.search) && direct.eng === 'val') abDiag(A, B, direct);
       if (/[?&]diag=1/.test(location.search) && direct.hybrid) { var dg = $('abDiag') || (function () { var e = document.createElement('div'); e.id = 'abDiag'; e.className = 'muted'; e.style.cssText = 'margin:6px 0;font-size:13px'; $('abNotice').parentNode.insertBefore(e, $('abNotice').nextSibling); return e; })(); dg.textContent = 'Diagnostic : aucun péage sur l\'itinéraire OSRM → durées et détours calculés avec OSRM (' + Math.round(direct.min) + ' min, ' + direct.km.toFixed(1) + ' km).'; }
-      S.abLock = false; S.abs = { A: A, B: B, direct: direct, cands: cands, sel: [], info: {}, avail: [], mx: null, gcache: {}, near: onRoute(direct.geom, cands, abRadiusKm()) };
-      if (tollOn() && S.valOk !== false && direct.eng === 'val') abPreview(S.abs);
+      var near0 = onRoute(direct.geom, cands, abRadiusKm()), rk = S.restoreSel || [], sel0 = [];
+      S.restoreSel = null;
+      rk.forEach(function (k) { near0.forEach(function (c) { if (c.n.key === k) sel0.push(c.n); }); });
+      S.abLock = false; S.abs = { A: A, B: B, direct: direct, cands: cands, sel: sel0, info: {}, avail: [], mx: null, gcache: {}, near: near0 };
+      if (!sel0.length && tollOn() && S.valOk !== false && direct.eng === 'val') abPreview(S.abs);
       return abRefresh(true);
     }).catch(function (e) {
       if (S.abs && S.abs.pending) { S.abs.pending = false; try { renderAB(false); } catch (e2) { /* ignoré */ } }
@@ -1605,7 +1644,7 @@
     return ready.then(function () {
       var moved = abOptimize(st);
       st.pending = false;
-      abCompute(st); abGeom(); renderAB(fit);
+      abCompute(st); abGeom(); renderAB(fit); saveSoon();
       if (/[?&]diag=1/.test(location.search) && st.sel.length && tollOn() && S.valOk !== false) abDiag2(st);
       if (moved && !S.abGeo) ST($('abStatus'), 'Ordre des étapes optimisé automatiquement.');
     });
@@ -1879,6 +1918,9 @@
     if (window.confirm('Effacer toute la progression enregistrée dans ce navigateur ?')) { S.done = new Set(); saveDone(); updateProgress(); notice('Progression réinitialisée.', 'ok'); }
   });
 
+  document.addEventListener('input', saveSoon); document.addEventListener('change', saveSoon);
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') saveState(); });
+  window.addEventListener('pagehide', saveState);
   init();
 })();
 </script>
