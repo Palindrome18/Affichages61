@@ -633,9 +633,9 @@
     var coords = nodes.map(function (n) { return n.lon.toFixed(5) + ',' + n.lat.toFixed(5); }).join(';');
     return osrmGet('table', coords, 'annotations=duration,distance', plain);
   }
-  function osrmGeometry(nodes) {
+  function osrmGeometry(nodes, plain) {
     var coords = nodes.map(function (n) { return n.lon.toFixed(5) + ',' + n.lat.toFixed(5); }).join(';');
-    return osrmGet('route', coords, 'overview=full&geometries=geojson')
+    return osrmGet('route', coords, 'overview=full&geometries=geojson', plain)
       .then(function (j) { return j.routes[0].geometry.coordinates.map(function (c) { return [c[1], c[0]]; }); });
   }
 
@@ -809,11 +809,31 @@
   }
 
   // ---------- export : liste déroulante + bouton « Ouvrir dans » ----------
+  // envoi du GPX : feuille de partage du téléphone (permet de choisir OsmAnd directement) si le navigateur l'autorise, sinon téléchargement
+  function shareGpx(name, text, parts) {
+    function fallback(msg) {
+      download(name, 'application/gpx+xml', text);
+      if (msg) parts.innerHTML = '<span class="muted">' + msg + '</span>';
+    }
+    try {
+      if (!(navigator.share && navigator.canShare && window.File)) { fallback('Fichier téléchargé : ouvrez-le avec OsmAnd (le partage direct n\'est pas disponible dans ce navigateur).'); return; }
+      var types = ['application/gpx+xml', 'application/octet-stream', 'text/xml'], f = null;
+      for (var i = 0; i < types.length && !f; i++) {
+        var cand = new File([text], name, { type: types[i] });
+        if (navigator.canShare({ files: [cand] })) f = cand;
+      }
+      if (!f) { fallback('Fichier téléchargé : ce navigateur refuse le partage direct d\'un fichier GPX ; ouvrez-le avec OsmAnd.'); return; }
+      navigator.share({ files: [f], title: name }).catch(function (e) {
+        if (e && e.name === 'AbortError') return;
+        fallback('Partage impossible : fichier téléchargé, ouvrez-le avec OsmAnd.');
+      });
+    } catch (e) { fallback(''); }
+  }
   function exportControl(box, note, pts, fname, wazePt) {
     var id = box.id;
     box.innerHTML = '<button type="button" class="primary" id="' + id + 'Btn">Ouvrir dans</button>' +
       '<select id="' + id + 'Sel" aria-label="Application de destination">' +
-      '<option value="gmaps">Google Maps (départ = 1re commune)</option><option value="gmapshere">Google Maps – départ depuis ma position</option><option value="gpx">CoMaps ou équivalent (fichier GPX)</option>' +
+      '<option value="gmaps">Google Maps (départ = 1re commune)</option><option value="gmapshere">Google Maps – départ depuis ma position</option><option value="gpx">OsmAnd ou équivalent (fichier GPX)</option>' +
       '<option value="waze">Waze (1re étape)</option><option value="csv">Fichier CSV</option><option value="copy">Copier la liste</option></select>' +
       '<div id="' + id + 'Parts" style="width:100%"></div>';
     // sur téléphone / tablette, « depuis ma position » est présélectionné
@@ -832,7 +852,7 @@
       } else if (v === 'waze') {
         window.open('https://waze.com/ul?ll=' + wazePt.lat.toFixed(6) + ',' + wazePt.lon.toFixed(6) + '&navigate=yes', '_blank', 'noopener');
       } else if (v === 'gpx') {
-        download(fname + '.gpx', 'application/gpx+xml', gpx(pts));
+        shareGpx(fname + '.gpx', gpx(pts), parts);
       } else if (v === 'csv') {
         download(fname + '.csv', 'text/csv;charset=utf-8', '﻿' + csv(pts));
       } else if (v === 'copy') {
@@ -1277,7 +1297,7 @@
   function abDecide(A, B, direct) {
     if (!(tollOn() && direct.eng === 'val')) return Promise.resolve(direct);
     var coords = A.lon.toFixed(5) + ',' + A.lat.toFixed(5) + ';' + B.lon.toFixed(5) + ',' + B.lat.toFixed(5);
-    return osrmPlain('route', coords, 'overview=false&steps=true', false).then(function (j) {
+    return osrmPlain('route', coords, 'overview=full&geometries=geojson&steps=true', false).then(function (j) {
       var r = j.routes[0], seen = false, toll = false;
       (r.legs || []).forEach(function (lg) { (lg.steps || []).forEach(function (stp) { (stp.intersections || []).forEach(function (it) {
         if (it.classes) { seen = true; if (it.classes.indexOf('toll') >= 0) toll = true; }
@@ -1288,7 +1308,9 @@
       var close = Math.abs(direct.km - ok) <= 0.06 * ok + 0.3;
       S.decide = { seen: seen, toll: toll, close: close, om: om, ok: ok };
       if (toll || !(seen || close)) return direct;
-      return { min: om, km: ok, eng: 'osrm', hybrid: true, geom: direct.geom };
+      // même chemin qu'avec la case décochée : tracé, durées et détours viennent tous d'OSRM
+      var g = r.geometry && r.geometry.coordinates ? r.geometry.coordinates.map(function (c) { return [c[1], c[0]]; }) : direct.geom;
+      return { min: om, km: ok, eng: 'osrm', hybrid: true, geom: g };
     }).catch(function () { return direct; });
   }
   // diagnostic (adresse terminée par ?diag=1) : compare les durées A → B de Valhalla (péages évités) et d'OSRM (sans cette contrainte), coefficient déjà appliqué
@@ -1621,7 +1643,7 @@
     st.geom = null;
     var tok = S.abGTok = (S.abGTok || 0) + 1;
     S.abGeo = true;
-    osrmGeometry(seq).then(function (g) {
+    osrmGeometry(seq, !!st.direct.hybrid).then(function (g) {
       st.gcache[key] = g;
       if (tok === S.abGTok && S.abs === st) { st.geom = g; drawAB(false); }
     }).catch(function () { /* on garde les lignes droites */ }).then(function () {
