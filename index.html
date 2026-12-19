@@ -759,11 +759,17 @@
     a.download = name; document.body.appendChild(a); a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
-  function gpx(pts) {
-    var s = '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Tournee Orne" xmlns="http://www.topografix.com/GPX/1/1">\n';
+  // horodatage local « 2026-12-19_14h32 » (nom de fichier) pour distinguer les exports successifs
+  function stamp() {
+    var d = new Date(), z = function (v) { return (v < 10 ? '0' : '') + v; };
+    return d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate()) + '_' + z(d.getHours()) + 'h' + z(d.getMinutes());
+  }
+  function gpx(pts, label) {
+    label = label || 'Tournée Orne';
+    var s = '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Tournee Orne" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>' + esc(label) + '</name></metadata>\n';
     // points d'intérêt (importés comme favoris par les applications qui ignorent les itinéraires GPX), puis l'itinéraire lui-même
     pts.forEach(function (n, i) { s += '<wpt lat="' + n.lat.toFixed(6) + '" lon="' + n.lon.toFixed(6) + '"><name>' + (i + 1) + ' - ' + esc(n.nom) + '</name></wpt>\n'; });
-    s += '<rte><name>Tournée Orne</name>\n';
+    s += '<rte><name>' + esc(label) + '</name>\n';
     pts.forEach(function (n, i) { s += '<rtept lat="' + n.lat.toFixed(6) + '" lon="' + n.lon.toFixed(6) + '"><name>' + (i + 1) + ' - ' + esc(n.nom) + '</name></rtept>\n'; });
     return s + '</rte>\n</gpx>\n';
   }
@@ -852,9 +858,10 @@
       } else if (v === 'waze') {
         window.open('https://waze.com/ul?ll=' + wazePt.lat.toFixed(6) + ',' + wazePt.lon.toFixed(6) + '&navigate=yes', '_blank', 'noopener');
       } else if (v === 'gpx') {
-        shareGpx(fname + '.gpx', gpx(pts), parts);
+        var stp = stamp();
+        shareGpx(fname + '_' + stp + '.gpx', gpx(pts, (fname.indexOf('trajet') === 0 ? 'Trajet ' : 'Tournée ') + stp.replace('_', ' ')), parts);
       } else if (v === 'csv') {
-        download(fname + '.csv', 'text/csv;charset=utf-8', '﻿' + csv(pts));
+        download(fname + '_' + stamp() + '.csv', 'text/csv;charset=utf-8', '﻿' + csv(pts));
       } else if (v === 'copy') {
         var txt = pts.map(function (n, i) { return (i + 1) + '. ' + n.nom + ' (' + ll(n) + ')'; }).join('\n');
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(function () { parts.innerHTML = '<span class="muted">Liste copiée ✔</span>'; }, function () { window.prompt('Copiez la liste :', txt); });
