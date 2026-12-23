@@ -171,12 +171,12 @@
     <div class="grid">
       <div>
         <label for="abFrom">Départ (A) : commune, adresse ou « Ma position »</label>
-        <input type="text" id="abFrom" list="communesList" placeholder="ex. Alençon ou 8 rue de la Poterne, Alençon" autocomplete="off" disabled>
+        <input type="text" id="abFrom" list="communesList" placeholder="commune, adresse ou point GPS (48.5123, 0.1234)" autocomplete="off" disabled>
         <div class="row" style="margin-top:6px"><button type="button" id="abGeoBtn" disabled>Ma position</button></div>
       </div>
       <div>
         <label for="abTo">Arrivée (B) : commune ou adresse précise</label>
-        <input type="text" id="abTo" list="communesList" placeholder="ex. Flers ou 12 rue de la Gare, Flers" autocomplete="off" disabled>
+        <input type="text" id="abTo" list="communesList" placeholder="commune, adresse ou point GPS (48.5123, 0.1234)" autocomplete="off" disabled>
       </div>
       <div>
         <label for="abRadius">Mairies proposées à moins de</label>
@@ -1394,7 +1394,8 @@
       ul.style.display = 'block';
     }
     function localItems(q) {
-      var k = norm(q), out = [];
+      var k = norm(q), out = [], g = parseGPS(q);
+      if (g) out.push({ type: 'gps', label: gpsLabel(g), tag: 'point GPS' });
       if (which === 'A') {
         if (S.myPos) out.push({ type: 'pos', label: POS_LABEL, tag: 'position obtenue' });
         else out.push({ type: 'locate', label: 'Utiliser ma position', tag: 'GPS' });
@@ -1408,6 +1409,7 @@
     }
     function choose(it) {
       hide();
+      if (it.type === 'gps') { inp.value = it.label; SUG.pick[which] = null; return; }
       if (it.type === 'locate') { $('abGeoBtn').click(); return; }
       if (it.type === 'pos') { inp.value = POS_LABEL; SUG.pick[which] = null; return; }
       inp.value = it.label;
@@ -1418,7 +1420,7 @@
       if (SUG.pick[which] && norm(SUG.pick[which].label) !== norm(q)) SUG.pick[which] = null;
       var base = localItems(q); items = base; cur = -1; render();
       clearTimeout(timer);
-      if (q.length < 3 || norm(q) === norm(POS_LABEL)) return;
+      if (q.length < 3 || norm(q) === norm(POS_LABEL) || parseGPS(q)) return;
       var my = ++tok;
       timer = setTimeout(function () {
         fetchJson('https://data.geopf.fr/geocodage/search?q=' + encodeURIComponent(q) + '&limit=5&lat=48.6&lon=0.1', 8000).then(function (j) {
@@ -1452,6 +1454,17 @@
   }
   // résout un champ : « Votre position » (GPS), une commune de la liste (→ sa mairie) ou une adresse précise (géocodage IGN)
   var POS_LABEL = 'Votre position';
+  // coordonnées GPS saisies à la main : « 48.5123, 0.1234 » (latitude puis longitude, avec décimales ; point ou virgule décimale, séparateur virgule, point-virgule ou espace ; ° N E accepté)
+  function parseGPS(t) {
+    var s = String(t || '').replace(/[°]/g, ' ').replace(/\s*[NnEe]\b/g, '').replace(/\s+/g, ' ').trim();
+    var m = /^(-?\d{1,3}[.,]\d+)\s*[;, ]\s*(-?\d{1,3}[.,]\d+)$/.exec(s);
+    if (!m) return null;
+    var lat = parseFloat(m[1].replace(',', '.')), lon = parseFloat(m[2].replace(',', '.'));
+    if (!isFinite(lat) || !isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+    return { lat: lat, lon: lon };
+  }
+  function gpsLabel(g) { return g.lat.toFixed(5) + ', ' + g.lon.toFixed(5); }
+  function gpsNode(g, which) { return { key: 'gps:' + which, nom: 'Point GPS ' + gpsLabel(g), lat: g.lat, lon: g.lon, custom: true, deleg: false, approx: false }; }
   function addrMsg(which, lab, type) {
     return (which === 'A' ? 'Départ' : 'Arrivée') + ' : ' + esc(lab) + (type && type !== 'housenumber' ? ' (position approximative : ' + esc(type === 'street' ? 'milieu de la rue' : type === 'municipality' ? 'centre de la commune' : type) + ')' : '') + '.';
   }
@@ -1460,6 +1473,11 @@
     if (!k) return Promise.resolve({ node: null, msgs: msgs });
     if ((k === norm(POS_LABEL) || k === 'ma position') && S.myPos) {
       return Promise.resolve({ node: { key: 'pos', nom: POS_LABEL, lat: S.myPos.lat, lon: S.myPos.lon, custom: true, deleg: false, approx: false }, msgs: msgs });
+    }
+    var g = parseGPS(t);
+    if (g) {
+      if (g.lat < 41 || g.lat > 52 || g.lon < -6 || g.lon > 10) return Promise.resolve({ node: null, msgs: ['Point GPS hors de France métropolitaine : « ' + esc(t) + ' ». Format attendu : latitude, longitude (ex. 48.5123, 0.1234).'] });
+      return Promise.resolve({ node: gpsNode(g, which), msgs: [(which === 'A' ? 'Départ' : 'Arrivée') + ' : point GPS ' + gpsLabel(g) + '.'] });
     }
     var pk = SUG.pick[which];
     if (pk && norm(pk.label) === k) return Promise.resolve({ node: pk.node, msgs: [addrMsg(which, pk.label, pk.type)] });
